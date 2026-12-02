@@ -1,0 +1,6 @@
+_test/
+dist/
+payload/
+*.exe
+*.png
+__pycache__/

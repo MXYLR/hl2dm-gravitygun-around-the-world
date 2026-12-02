@@ -1,0 +1,132 @@
+# HL2DM 重力枪移植（Around the World）
+
+把 **Half-Life 2: Deathmatch** 的重力枪行为移植到四款 Source 单机 / 模组游戏，并附带
+存档防崩溃补丁与 `usecycle` 控制台命令。仓库提供两部分内容：
+
+- **单文件安装器**：内嵌全部编译好的 DLL，按游戏、按插件勾选安装，可一键还原。
+- **源码级补丁脚本**：把同样的改动应用到各游戏的 Source 2013 源码树，供自行编译。
+
+## 支持的游戏
+
+| 游戏 | 安装位置 | 说明 |
+| --- | --- | --- |
+| Half-Life 2（2024 合并版） | `<HL2>/hl2_complete/bin`、`episodic/bin`、`hl2/bin`、`lostcoast/bin` | 合并目录下逐个游戏替换；`hl2` / `lostcoast` 用 hl2 构建，其余用 episodic 构建 |
+| RtB: Redux | `<mod>/bin` | `RaisingTheBarRedux_Release` |
+| Swelter | `<Swelter>/Swelter/bin` | 注意 mod 根目录下还有一层 `Swelter` |
+| TWHL Tower: Source | `<mod>/bin` | server.dll 与 client.dll **必须成对**替换 |
+
+安装器会自动扫描 Steam 库（含非默认盘符的 `libraryfolders.vdf`）并填入路径，也可以手动选择。
+
+## 三个插件
+
+### 1. 重力枪 / 移植 DLL
+
+替换 `server.dll`，DLL 内已编入全部移植代码：
+
+- 零帧切枪（连切枪瞬间的左右键锁一起清零，与 HL2DM 的 Deploy 一致）
+- 防重复 punt（同一物体 0.5 秒内不会被 punt 第二次，补上 `m_hLastPuntedObject` 账）
+- 手雷引信在每次切枪 / 被吸起时重置；直升机炸弹同样每次吸起都重置引信
+- 能量球质量旁路、能量球寿命对齐 HL2DM（`sk_weapon_ar2_alt_fire_duration` 2 → 4）
+- 持物与玩家不再碰撞（含 `m_bResetOwnerEntity` owner 复位）、取消持重物降速
+- 手雷 / 能量球专用牵引锥（`physcannon_traction_cone`，只对 `npc_grenade_frag` 与
+  `prop_combine_ball` 生效；全局 `physcannon_cone` 保持 0.97）
+- RPG 发射后可切枪、修 `DeflectTowardEnemy` 里 `flMaxDot` 的变量遮蔽
+- HL2 地图固定机枪子弹（episodic 构建只认 `ammotype`，HL2 地图写 `bullet`）
+- `hl2_complete` 的 AI 节点图白名单（读档不再被强开 `ai_disable`）
+- HL2 2024 合并目录的吉普车 / 战役地图分支修正（`IsJalopy()`、`IsHL2CampaignMap()`）
+
+体积原因说明：以上代码在编译期全部进入 DLL，**勾选任意一个插件都会替换 DLL**。三个都不勾选时，该游戏不做任何文件改动。
+
+### 2. 存档防崩溃
+
+- 写入 `autoexec.cfg`：`no_trigger_autosave 0`、`sv_autosave 1`、`save_screenshot 0`、
+  `save_async 1`、`save_history_count 1`。地图触发的自动存档导致闪退 / 卡死时，把
+  `no_trigger_autosave` 的值改成 `1`。
+- 给 RtB / TWHL / Swelter 打 `FileSystem_Stdio.dll` 的 UNC 补丁：`//MOD/save` 被归一化成
+  `\\MOD\save` 后，MUP 会去解析主机名 `MOD`，存档写入卡 1.5–7 秒。补丁在
+  `0x4539` 处把虚调用替换为 43 字节代码洞，实测 7.32 s → 0.04 s。
+- `no_trigger_autosave` 是原 `twhl_no_trigger_autosave` 去掉前缀后的名字；安装器会把旧
+  变量名就地迁移。
+
+### 3. usecycle 绑定示例
+
+`usecycle <武器> [武器...]` 从当前武器起向后找下一把**已拥有、有弹药、可切换**的武器；
+组内没有别的可切武器时原地不动，所以单武器组不会按一下切走。安装器只写入注释形式的
+示例 `bind`，需要自己取消注释并改键位：
+
+```
+bind "MWHEELUP"   "usecycle weapon_crowbar weapon_physcannon"
+bind "MWHEELDOWN" "usecycle weapon_pistol weapon_smg1 weapon_ar2 weapon_shotgun"
+```
+
+## 使用
+
+1. **完全退出游戏**（包括后台的 `hl2.exe`）。
+2. 下载 `GravityGunInstaller.exe`，右键「以管理员身份运行」（Steam 常在 `Program Files`）。
+3. 勾选要处理的游戏与插件，点「安装所选」。日志窗口会显示每一步。
+4. 卸载：勾选同一游戏，点「还原所选」。DLL 从 `.gg-orig` 备份还原，autoexec 里本安装器
+   写入的段落被移除（你自己的行不受影响）。
+
+备份文件为 `<文件名>.gg-orig`，也识别旧版的 `.twhl-orig` / `.orig`。还原不会删除备份，
+也不会撤销共享的 `FileSystem_Stdio.dll` 补丁（多个游戏共用一份）。
+
+## 从源码构建安装器
+
+`payload/` 需要放以下 6 个编译产物（发布页的 `payload.zip` 或自行编译）：
+
+```
+hl2.episodic.dll     HL2 2024 / episodic 构建的 server.dll
+hl2.hl2.dll          hl2 构建的 server.dll
+rtbr.server.dll      RtB: Redux
+swelter.server.dll   Swelter
+twhl.server.dll      TWHL Tower
+twhl.client.dll      TWHL Tower 客户端（必须与 server 成对）
+```
+
+然后：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+powershell -ExecutionPolicy Bypass -File test.ps1
+```
+
+`build.ps1` 用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译，把 DLL 以资源形式嵌入，
+产物是 `dist\GravityGunInstaller.exe`（约 48.6 MiB）。`test.ps1` 用反射在 `_test/`
+的假游戏目录里跑安装 / 还原 / 补丁幂等性测试。
+
+## 源码级补丁脚本（`patches/`）
+
+这些脚本直接改各游戏的 Source 2013 源码树，幂等，支持 `--check` / `--apply` / `--revert`。
+
+| 脚本 | 作用 |
+| --- | --- |
+| `hl2dm_physgun_patch.py` | 28 项重力枪移植的主体（HL2 / Mapbase 通用） |
+| `make_shared_physcannon.py` | 把 `CGrabController` 从 server 抽到 shared，供 client 预测复用 |
+| `usecycle_patch.py` | 添加 `usecycle` ConCommand |
+| `save_guard_patch.py` | 添加 `no_trigger_autosave`，门控三处自动存档入口（`--variant sp|mapbase`） |
+| `rtbr_use_physcannon_select.py` | RtB：`use weapon_physcannon` 恢复为普通 `SelectItem` |
+| `rtbr_exclude_extinguisher.py` | RtB：从 server 工程排除发布版客户端不认识的灭火器实体 |
+| `swelter_physcannon_enable_secondary.py` | Swelter：取消 `SecondaryAttack` 的注释 |
+| `fix_vcxproj.py` | VPC 工程在现代 MSVC（VS2015+）下的编译修正 |
+
+用法示例：
+
+```
+python patches/hl2dm_physgun_patch.py <源码根> --check
+python patches/hl2dm_physgun_patch.py <源码根> --apply
+python patches/save_guard_patch.py --variant mapbase --apply <源码根>
+python patches/usecycle_patch.py --apply <源码根>
+```
+
+`<源码根>` 指包含 `game/server` 的目录（例如 `mod/sdk-sp/src`、`rtbr/src/sp/src`）。
+
+## 注意事项
+
+- 只支持上表列出的目录结构；Steam 更新可能覆盖 `bin` 下的 DLL，重新安装一次即可。
+- 安装器只处理单机 / 模组，不修改 HL2DM 本体。
+- 需要 .NET Framework 4.x（Windows 10 / 11 自带）。
+- DLL 由 Valve Source SDK 2013 源码编译而来，仅供个人使用；请自备相应游戏。
+
+## 链接
+
+- 发布页（安装器 + payload）：见本仓库 Releases。

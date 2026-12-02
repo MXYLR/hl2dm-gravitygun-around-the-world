@@ -94,6 +94,56 @@ powershell -ExecutionPolicy Bypass -File test.ps1
 产物是 `dist\GravityGunInstaller.exe`（约 48.6 MiB）。`test.ps1` 用反射在 `_test/`
 的假游戏目录里跑安装 / 还原 / 补丁幂等性测试。
 
+## 自己编译 Swelter 的 server.dll
+
+Swelter 的源码（[chaymaster/SourceSDK2013-Swelter](https://github.com/chaymaster/SourceSDK2013-Swelter)）
+是 2013 年的 CP1251（俄语注释）工程，原样在现代 MSVC 下编不过。下面是 2026-12 实际使用的
+构建配方（VS2026 Build Tools，`v145` 工具集）：
+
+1. 克隆源码，把 `game/server/server_base.vpc` 顶部的 `$Macro OUTBINDIR` 改成你的 mod
+   `bin` 目录。该目录必须已存在——PostBuild 复制失败会把产物删掉。
+2. 应用构建补丁（幂等，支持 `--apply` / `--check` / `--revert`）：
+
+   ```powershell
+   python patches/swelter_build_fix.py --apply <源码根>
+   ```
+
+   它修正以下问题：
+
+   - `server_base.vpc` / `mathlib.vpc` / `tier1.vpc`：加
+     `/source-charset:.1251 /execution-charset:.1251 /wd4819 /wd4828`（中文 Windows
+     按 GBK 读文件，会把行尾西里尔字母当双字节吃掉换行，报幽灵语法错误）、
+     `$TreatWarningsAsErrors "No"`、`RAD_TELEMETRY_DISABLED`；`server_base` 另加
+     `legacy_stdio_definitions.lib`（旧 `dmxloader.lib` 需要 `_sscanf_s`）和
+     `game\shared\hl2` 头文件路径。
+   - `source_dll_win32_base.vpc`：删掉 VS2013 遗留的 `ftol3.obj`，把 `ml.exe` 路径改到
+     `$(VCToolsInstallDir)\bin\Hostx64\x86`。
+   - `tier1.vpc`：去掉全树没有调用者的 `lzss.cpp`。
+   - 补齐 VPC 引用了但仓库里没有的 5 个文件：`public/typeinfo.h`、两个空的
+     `common/debug_*_check.cpp`、`vpc_scripts/valve_p4_edit.cmd`、`devtools/bin/vsign.bat`。
+     缺任何一个 VPC 都会中止，并且不写 CRC。
+   - `public/tier0/memoverride.cpp` 换成 UCRT 适配版（与 RtB 现役版本相同）。
+
+3. 生成工程。Git Bash 下要关掉 MSYS 的路径转换；生成 sln 的步骤报 RegKey 错误可忽略：
+
+   ```bash
+   MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' devtools/bin/vpc.exe /hl2 /episodic +everything
+   ```
+
+   之后每次改 `.vpc` 都要重跑，否则 PreBuild 的 CRC 检查会拒绝构建。
+
+4. 先编库、再编 server。两个库工程会把 `tier1.lib` / `mathlib.lib` 直接输出到
+   `lib/public/`，server 链接时从这里取：
+
+   ```powershell
+   MSBuild.exe tier1/tier1.vcxproj -p:Configuration=Release -p:Platform=Win32 -p:PlatformToolset=v145 -m
+   MSBuild.exe mathlib/mathlib.vcxproj -p:Configuration=Release -p:Platform=Win32 -p:PlatformToolset=v145 -m
+   MSBuild.exe game/server/server_episodic.vcxproj -p:Configuration=Release -p:Platform=Win32 -p:PlatformToolset=v145 -m
+   ```
+
+   产物是 `game/server/Release_episodic/server.dll`，PostBuild 会再复制到 OUTBINDIR。
+   客户端代码没有改动，沿用游戏自带的 `client.dll` 即可。
+
 ## 源码级补丁脚本（`patches/`）
 
 这些脚本直接改各游戏的 Source 2013 源码树，幂等，支持 `--check` / `--apply` / `--revert`。
@@ -107,6 +157,7 @@ powershell -ExecutionPolicy Bypass -File test.ps1
 | `rtbr_use_physcannon_select.py` | RtB：`use weapon_physcannon` 恢复为普通 `SelectItem` |
 | `rtbr_exclude_extinguisher.py` | RtB：从 server 工程排除发布版客户端不认识的灭火器实体 |
 | `swelter_physcannon_enable_secondary.py` | Swelter：取消 `SecondaryAttack` 的注释 |
+| `swelter_build_fix.py` | Swelter：现代 MSVC 构建补丁（字符集、缺失文件、memoverride、ftol3、ml.exe） |
 | `fix_vcxproj.py` | VPC 工程在现代 MSVC（VS2015+）下的编译修正 |
 
 用法示例：

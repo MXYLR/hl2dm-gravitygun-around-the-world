@@ -11,6 +11,8 @@
 //                            no_trigger_autosave 三者）
 //   存档防崩溃               autoexec 设置 + FileSystem_Stdio.dll 补丁
 //   usecycle 绑定示例        autoexec 写入注释形式的示例绑定
+//   手电筒图标修复           vguimatsurface.dll 的 GetGlyphOutlineA -> W
+//                            （中日韩等 DBCS 代码页下 HUD 手电筒显示成 ↓ 的问题）
 //
 // 备份后缀：<文件>.gg-orig；兼容旧的 .twhl-orig / .orig。
 
@@ -40,6 +42,7 @@ namespace GravityGunInstaller
         public CheckBox Gravity;
         public CheckBox SaveGuard;
         public CheckBox UseCycle;
+        public CheckBox FontFix;
 
         public string Path
         {
@@ -152,7 +155,7 @@ namespace GravityGunInstaller
             this.Controls.Add(title);
 
             Label info = new Label();
-            info.Text = "安装前请完全退出游戏。插件代码已编入 DLL：勾选任意插件都会替换 server.dll。";
+            info.Text = "安装前请完全退出游戏。重力枪 / 存档 / usecycle 的代码已编入 DLL，勾选其中任意一项都会替换 server.dll。";
             info.ForeColor = Color.FromArgb(80, 80, 80);
             info.SetBounds(18, 46, 828, 20);
             this.Controls.Add(info);
@@ -240,21 +243,27 @@ namespace GravityGunInstaller
 
             g.Gravity = new CheckBox();
             g.Gravity.Text = "重力枪 / 移植 DLL";
-            g.Gravity.SetBounds(28, 70, 230, 22);
+            g.Gravity.SetBounds(28, 70, 200, 22);
             g.Gravity.Checked = true;
             gb.Controls.Add(g.Gravity);
 
             g.SaveGuard = new CheckBox();
             g.SaveGuard.Text = "存档防崩溃";
-            g.SaveGuard.SetBounds(268, 70, 158, 22);
+            g.SaveGuard.SetBounds(236, 70, 130, 22);
             g.SaveGuard.Checked = true;
             gb.Controls.Add(g.SaveGuard);
 
             g.UseCycle = new CheckBox();
             g.UseCycle.Text = "usecycle 绑定示例";
-            g.UseCycle.SetBounds(436, 70, 210, 22);
+            g.UseCycle.SetBounds(374, 70, 180, 22);
             g.UseCycle.Checked = true;
             gb.Controls.Add(g.UseCycle);
+
+            g.FontFix = new CheckBox();
+            g.FontFix.Text = "手电筒图标修复（中文系统）";
+            g.FontFix.SetBounds(562, 70, 250, 22);
+            g.FontFix.Checked = true;
+            gb.Controls.Add(g.FontFix);
 
             g.Browse.Click += delegate { BrowseGame(g); };
             g.PathBox.TextChanged += delegate { UpdateStatus(g); };
@@ -266,6 +275,7 @@ namespace GravityGunInstaller
                 g.Gravity.Enabled = on;
                 g.SaveGuard.Enabled = on;
                 g.UseCycle.Enabled = on;
+                g.FontFix.Enabled = on;
             };
 
             _games.Add(g);
@@ -527,7 +537,7 @@ namespace GravityGunInstaller
 
             DialogResult r = MessageBox.Show(
                 "将把所选游戏替换过的 DLL 还原为安装前的原版，并从 autoexec 移除本安装器写入的设置。\r\n"
-                + "（FileSystem_Stdio.dll 的存档路径优化不会撤掉，可安全保留。）\r\n\r\n继续？",
+                + "（FileSystem_Stdio.dll 的存档路径优化与 vguimatsurface.dll 的手电筒图标修复不会撤掉，可安全保留。）\r\n\r\n继续？",
                 "确认还原", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
             if (r != DialogResult.OK) return;
 
@@ -619,77 +629,97 @@ namespace GravityGunInstaller
         {
             bool sg = g.SaveGuard.Checked;
             bool uc = g.UseCycle.Checked;
-            bool any = g.Gravity.Checked || sg || uc;
+            bool font = g.FontFix.Checked;
+            bool dllPlugins = g.Gravity.Checked || sg || uc;
+            bool any = dllPlugins || font;
             if (!any)
             {
-                Log("三个插件都未勾选，跳过。");
+                Log("所有插件都未勾选，跳过。");
                 return;
             }
 
             if (g.Gravity.Checked) Log("插件：重力枪 / 移植 DLL");
             if (sg) Log("插件：存档防崩溃");
             if (uc) Log("插件：usecycle 绑定示例");
+            if (font) Log("插件：手电筒图标修复");
 
             switch (g.Kind)
             {
                 case GameKind.HL2:
-                    InstallHL2(g.Path, sg, uc);
+                    InstallHL2(g.Path, dllPlugins, sg, uc, font);
                     break;
                 case GameKind.RtB:
-                    InstallRtB(g.Path, sg, uc);
+                    InstallRtB(g.Path, dllPlugins, sg, uc, font);
                     break;
                 case GameKind.Swelter:
-                    InstallSwelter(g.Path, sg, uc);
+                    InstallSwelter(g.Path, dllPlugins, sg, uc, font);
                     break;
                 case GameKind.TWHL:
-                    InstallTWHL(g.Path, sg, uc);
+                    InstallTWHL(g.Path, dllPlugins, sg, uc, font);
                     break;
             }
         }
 
-        private void InstallHL2(string root, bool sg, bool uc)
+        private void InstallHL2(string root, bool dllPlugins, bool sg, bool uc, bool font)
         {
-            string[] dirs = { "hl2_complete", "episodic", "hl2", "lostcoast" };
-            int deployed = 0;
-            foreach (string d in dirs)
+            if (dllPlugins)
             {
-                string bin = Path.Combine(Path.Combine(root, d), "bin");
-                if (!Directory.Exists(bin)) continue;
-                string res = (d == "hl2" || d == "lostcoast") ? RES_HL2_HL2 : RES_HL2_EPISODIC;
-                DeployDll(Path.Combine(bin, "server.dll"), res);
-                deployed++;
-            }
-            if (deployed == 0) throw new Exception("没有找到任何可安装的 bin 目录。");
+                string[] dirs = { "hl2_complete", "episodic", "hl2", "lostcoast" };
+                int deployed = 0;
+                foreach (string d in dirs)
+                {
+                    string bin = Path.Combine(Path.Combine(root, d), "bin");
+                    if (!Directory.Exists(bin)) continue;
+                    string res = (d == "hl2" || d == "lostcoast") ? RES_HL2_HL2 : RES_HL2_EPISODIC;
+                    DeployDll(Path.Combine(bin, "server.dll"), res);
+                    deployed++;
+                }
+                if (deployed == 0) throw new Exception("没有找到任何可安装的 bin 目录。");
 
-            foreach (string d in new string[] { "hl2_complete", "episodic", "hl2", "ep1", "ep2", "lostcoast" })
-            {
-                string cfg = Path.Combine(Path.Combine(root, d), "cfg");
-                if (Directory.Exists(cfg)) UpdateAutoexec(cfg, sg, uc);
+                foreach (string d in new string[] { "hl2_complete", "episodic", "hl2", "ep1", "ep2", "lostcoast" })
+                {
+                    string cfg = Path.Combine(Path.Combine(root, d), "cfg");
+                    if (Directory.Exists(cfg)) UpdateAutoexec(cfg, sg, uc);
+                }
             }
+
+            if (font) PatchFontForGame(GameKind.HL2, root, "Half-Life 2");
         }
 
-        private void InstallRtB(string mod, bool sg, bool uc)
+        private void InstallRtB(string mod, bool dllPlugins, bool sg, bool uc, bool font)
         {
-            DeployDll(Path.Combine(Path.Combine(mod, "bin"), "server.dll"), RES_RTBR);
-            UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            if (dllPlugins)
+            {
+                DeployDll(Path.Combine(Path.Combine(mod, "bin"), "server.dll"), RES_RTBR);
+                UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            }
             if (sg) PatchFsIfPresent("RtB", FindSdkFsDll());
+            if (font) PatchFontForGame(GameKind.RtB, mod, "RtB");
         }
 
-        private void InstallSwelter(string root, bool sg, bool uc)
+        private void InstallSwelter(string root, bool dllPlugins, bool sg, bool uc, bool font)
         {
-            string mod = Path.Combine(root, "Swelter");
-            DeployDll(Path.Combine(Path.Combine(mod, "bin"), "server.dll"), RES_SWELTER);
-            UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            if (dllPlugins)
+            {
+                string mod = Path.Combine(root, "Swelter");
+                DeployDll(Path.Combine(Path.Combine(mod, "bin"), "server.dll"), RES_SWELTER);
+                UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            }
             if (sg) PatchFsIfPresent("Swelter", Path.Combine(Path.Combine(root, "bin"), "FileSystem_Stdio.dll"));
+            if (font) PatchFontForGame(GameKind.Swelter, root, "Swelter");
         }
 
-        private void InstallTWHL(string mod, bool sg, bool uc)
+        private void InstallTWHL(string mod, bool dllPlugins, bool sg, bool uc, bool font)
         {
-            string bin = Path.Combine(mod, "bin");
-            DeployDll(Path.Combine(bin, "server.dll"), RES_TWHL_SERVER);
-            DeployDll(Path.Combine(bin, "client.dll"), RES_TWHL_CLIENT);
-            UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            if (dllPlugins)
+            {
+                string bin = Path.Combine(mod, "bin");
+                DeployDll(Path.Combine(bin, "server.dll"), RES_TWHL_SERVER);
+                DeployDll(Path.Combine(bin, "client.dll"), RES_TWHL_CLIENT);
+                UpdateAutoexec(Path.Combine(mod, "cfg"), sg, uc);
+            }
             if (sg) PatchFsIfPresent("TWHL", FindSdkFsDll());
+            if (font) PatchFontForGame(GameKind.TWHL, mod, "TWHL");
         }
 
         private void RestoreGame(GameBox g)
@@ -915,6 +945,176 @@ namespace GravityGunInstaller
             }
             enc = Encoding.Default;
             return enc.GetString(b);
+        }
+
+        // ------------------------------------------------------------------
+        // vguimatsurface.dll 手电筒图标补丁（GetGlyphOutlineA -> W）
+        // ------------------------------------------------------------------
+        private string FindSdkVguiSurface()
+        {
+            foreach (string lib in _libraries)
+            {
+                string p = Path.Combine(
+                    Path.Combine(lib, "steamapps"),
+                    Path.Combine("common", "Source SDK Base 2013 Singleplayer"));
+                p = Path.Combine(Path.Combine(p, "bin"), "vguimatsurface.dll");
+                if (File.Exists(p)) return p;
+            }
+            return null;
+        }
+
+        private void PatchFontForGame(GameKind kind, string p, string label)
+        {
+            List<string> targets = new List<string>();
+            switch (kind)
+            {
+                case GameKind.HL2:
+                    AddFontTarget(targets, Path.Combine(Path.Combine(p, "bin"), "vguimatsurface.dll"));
+                    break;
+                case GameKind.Swelter:
+                    AddFontTarget(targets, Path.Combine(Path.Combine(p, "bin"), "vguimatsurface.dll"));
+                    AddFontTarget(targets, Path.Combine(Path.Combine(Path.Combine(p, "Swelter"), "bin"), "vguimatsurface.dll"));
+                    break;
+                case GameKind.RtB:
+                case GameKind.TWHL:
+                    bool local = AddFontTarget(targets, Path.Combine(Path.Combine(p, "bin"), "vguimatsurface.dll"));
+                    if (!local) AddFontTarget(targets, FindSdkVguiSurface());
+                    break;
+            }
+            if (targets.Count == 0)
+            {
+                Log("未找到 " + label + " 的 vguimatsurface.dll，跳过手电筒图标修复");
+                return;
+            }
+            foreach (string t in targets) PatchFontDll(t);
+        }
+
+        private static bool AddFontTarget(List<string> list, string path)
+        {
+            if (path != null && File.Exists(path) && !list.Contains(path))
+            {
+                list.Add(path);
+                return true;
+            }
+            return false;
+        }
+
+        private void PatchFontDll(string dllPath)
+        {
+            byte[] b = File.ReadAllBytes(dllPath);
+            int aOff;
+            bool hasW;
+            FindGlyphImport(b, out aOff, out hasW);
+
+            if (aOff < 0)
+            {
+                if (hasW) Log("手电筒图标修复已启用：" + dllPath);
+                else Log("vguimatsurface.dll 未找到 GetGlyphOutlineA 导入，跳过：" + dllPath);
+                return;
+            }
+
+            EnsureBackup(dllPath);
+            b[aOff] = (byte)'W';
+            File.WriteAllBytes(dllPath, b);
+            Log("已修复手电筒图标（DBCS 代码页显示 ↓）：" + dllPath);
+        }
+
+        // 在导入表里找 gdi32!GetGlyphOutlineA：aNameOff 指向名字最后一个字符。
+        private static void FindGlyphImport(byte[] b, out int aNameOff, out bool hasW)
+        {
+            aNameOff = -1;
+            hasW = false;
+            if (b.Length < 0x40 || b[0] != (byte)'M' || b[1] != (byte)'Z') return;
+
+            int pe = BitConverter.ToInt32(b, 0x3C);
+            if (pe < 0 || pe + 24 > b.Length) return;
+            if (b[pe] != (byte)'P' || b[pe + 1] != (byte)'E') return;
+
+            int numSect = BitConverter.ToUInt16(b, pe + 6);
+            int optSize = BitConverter.ToUInt16(b, pe + 20);
+            int opt = pe + 24;
+            if (opt + 2 > b.Length) return;
+
+            ushort magic = BitConverter.ToUInt16(b, opt);
+            bool plus = magic == 0x20B;
+            if (!plus && magic != 0x10B) return;
+
+            int dd = opt + (plus ? 112 : 96);
+            if (dd + 16 > b.Length) return;
+            int impRva = BitConverter.ToInt32(b, dd + 8);
+            if (impRva <= 0) return;
+
+            int sectOff = opt + optSize;
+            int desc = PeRvaToOff(b, sectOff, numSect, impRva);
+            if (desc < 0) return;
+
+            int stride = plus ? 8 : 4;
+            for (int d = 0; d < 4096; d++)
+            {
+                int o = desc + 20 * d;
+                if (o + 20 > b.Length) break;
+                uint oft = BitConverter.ToUInt32(b, o);
+                uint dllRva = BitConverter.ToUInt32(b, o + 12);
+                uint ft = BitConverter.ToUInt32(b, o + 16);
+                if (oft == 0 && dllRva == 0 && ft == 0) break;
+
+                int dllOff = PeRvaToOff(b, sectOff, numSect, (int)dllRva);
+                string dll = dllOff >= 0 ? ReadAscii(b, dllOff, 64) : "";
+                if (!dll.ToLowerInvariant().StartsWith("gdi32")) continue;
+
+                uint thunkRva = oft != 0 ? oft : ft;
+                int thunkOff = PeRvaToOff(b, sectOff, numSect, (int)thunkRva);
+                if (thunkOff < 0) continue;
+
+                for (int i = 0; i < 65536; i++)
+                {
+                    int e = thunkOff + stride * i;
+                    if (e + stride > b.Length) break;
+                    ulong ent = plus
+                        ? BitConverter.ToUInt64(b, e)
+                        : BitConverter.ToUInt32(b, e);
+                    if (ent == 0) break;
+
+                    bool ordinal = plus
+                        ? (ent & 0x8000000000000000UL) != 0
+                        : (ent & 0x80000000U) != 0;
+                    if (ordinal) continue;
+
+                    int nameOff = PeRvaToOff(b, sectOff, numSect, (int)(ent & 0x7FFFFFFFUL));
+                    if (nameOff < 0) continue;
+                    string fn = ReadAscii(b, nameOff + 2, 128);
+                    if (fn == "GetGlyphOutlineW") hasW = true;
+                    if (fn == "GetGlyphOutlineA") aNameOff = nameOff + 2 + fn.Length - 1;
+                }
+            }
+        }
+
+        private static int PeRvaToOff(byte[] b, int sectOff, int numSect, int rva)
+        {
+            for (int i = 0; i < numSect; i++)
+            {
+                int s = sectOff + 40 * i;
+                if (s + 40 > b.Length) break;
+                uint va = BitConverter.ToUInt32(b, s + 12);
+                uint vsize = BitConverter.ToUInt32(b, s + 8);
+                uint rawSize = BitConverter.ToUInt32(b, s + 16);
+                uint rawPtr = BitConverter.ToUInt32(b, s + 20);
+                uint span = Math.Max(vsize, rawSize);
+                if (va <= (uint)rva && (uint)rva < va + span)
+                {
+                    int off = (int)(rawPtr + ((uint)rva - va));
+                    if (off >= 0 && off < b.Length) return off;
+                }
+            }
+            return -1;
+        }
+
+        private static string ReadAscii(byte[] b, int off, int max)
+        {
+            if (off < 0 || off >= b.Length) return "";
+            int end = off;
+            while (end < b.Length && end - off < max && b[end] != 0) end++;
+            return Encoding.ASCII.GetString(b, off, end - off);
         }
 
         // ------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # HL2DM 重力枪移植（Around the World）
 
 把 **Half-Life 2: Deathmatch** 的重力枪行为移植到四款 Source 单机 / 模组游戏，并附带
-存档防崩溃补丁与 `usecycle` 控制台命令。仓库提供两部分内容：
+存档防崩溃补丁、`usecycle` 控制台命令与中文系统手电筒图标修复。仓库提供两部分内容：
 
 - **单文件安装器**：内嵌全部编译好的 DLL，按游戏、按插件勾选安装，可一键还原。
 - **源码级补丁脚本**：把同样的改动应用到各游戏的 Source 2013 源码树，供自行编译。
@@ -17,7 +17,7 @@
 
 安装器会自动扫描 Steam 库（含非默认盘符的 `libraryfolders.vdf`）并填入路径，也可以手动选择。
 
-## 三个插件
+## 四个插件
 
 ### 1. 重力枪 / 移植 DLL
 
@@ -35,7 +35,7 @@
 - `hl2_complete` 的 AI 节点图白名单（读档不再被强开 `ai_disable`）
 - HL2 2024 合并目录的吉普车 / 战役地图分支修正（`IsJalopy()`、`IsHL2CampaignMap()`）
 
-体积原因说明：以上代码在编译期全部进入 DLL，**勾选任意一个插件都会替换 DLL**。三个都不勾选时，该游戏不做任何文件改动。
+体积原因说明：以上代码在编译期全部进入 DLL，**勾选重力枪 / 存档防崩溃 / usecycle 任意一项都会替换 server.dll**。这三个都不勾选时，该游戏不做任何 server.dll 改动（仍可单独勾选手电筒图标修复）。
 
 ### 2. 存档防崩溃
 
@@ -59,6 +59,25 @@ bind "MWHEELUP"   "usecycle weapon_crowbar weapon_physcannon"
 bind "MWHEELDOWN" "usecycle weapon_pistol weapon_smg1 weapon_ar2 weapon_shotgun"
 ```
 
+### 4. 手电筒图标修复（中日韩 DBCS 系统）
+
+中文 / 日文 / 韩文 Windows 上，HUD 手电筒开 / 关图标会显示成一个大向下箭头。根因是
+`vguimatsurface.dll` 的 `CWin32Font::GetGlyphRGBA` 用 ANSI 版 `GetGlyphOutlineA` 取字形；
+代码请求的 U+00A9 / U+00AE 在 CP936 / CP932 / CP949 下不是合法单字节字符，GDI 回退到
+默认字符 `?`，而 `HALFLIFE2.ttf` 把 `?` 画成 ↓（宽度用的是 W 版，所以位置一直正常）。
+
+修复方式：把 PE 导入名 `GetGlyphOutlineA` 改成 `GetGlyphOutlineW`（两者签名相同），
+Windows 加载器会把 IAT 重绑到 Unicode 版；字体和地图都不需要改。
+
+- Half-Life 2（2024 合并版）：`<HL2>/bin/vguimatsurface.dll`
+- Swelter：`<Swelter>/bin/vguimatsurface.dll`（mod 目录若自带一份也一并处理）
+- RtB / TWHL：优先用 mod `bin` 下的副本，否则用共享的 Source SDK Base 2013 SP
+  `bin/vguimatsurface.dll`
+
+只改导入名最后一个字符（1 字节），文件大小不变，可重复执行。还原时不会撤销（与
+`FileSystem_Stdio.dll` 的存档路径优化相同：共享引擎文件，保留是安全的）；Steam 验证
+完整性或更新会把它还原，重新运行安装器即可。
+
 ## 使用
 
 1. **完全退出游戏**（包括后台的 `hl2.exe`）。
@@ -68,7 +87,7 @@ bind "MWHEELDOWN" "usecycle weapon_pistol weapon_smg1 weapon_ar2 weapon_shotgun"
    写入的段落被移除（你自己的行不受影响）。
 
 备份文件为 `<文件名>.gg-orig`，也识别旧版的 `.twhl-orig` / `.orig`。还原不会删除备份，
-也不会撤销共享的 `FileSystem_Stdio.dll` 补丁（多个游戏共用一份）。
+也不会撤销共享的 `FileSystem_Stdio.dll` 补丁与 `vguimatsurface.dll` 手电筒修复（多个游戏共用一份）。
 
 ## 从源码构建安装器
 

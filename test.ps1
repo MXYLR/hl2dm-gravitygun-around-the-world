@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $exe = Join-Path $root 'dist\GravityGunInstaller.exe'
 $test = Join-Path $root '_test'
@@ -20,6 +20,7 @@ $games = $gamesField.GetValue($form)
 $install = $formType.GetMethod('InstallGame', $flags)
 $restore = $formType.GetMethod('RestoreGame', $flags)
 $patchFs = $formType.GetMethod('PatchFsDll', $flags)
+$patchFont = $formType.GetMethod('PatchFontDll', $flags)
 
 function Get-Game($kindName) {
     foreach ($g in $games) { if ($g.Kind.ToString() -eq $kindName) { return $g } }
@@ -32,6 +33,7 @@ function Set-Game($kindName, $path, $saveGuard) {
     $g.Gravity.Checked = $true
     $g.SaveGuard.Checked = $saveGuard
     $g.UseCycle.Checked = $true
+    $g.FontFix.Checked = $false
     return $g
 }
 
@@ -177,6 +179,86 @@ else {
         Check ($h1 -eq $h2) "FS patch differs from reference: $h1 vs $h2"
         Write-Host "  reference match ($h1)"
     }
+    Write-Host '  OK'
+}
+
+Write-Host '--- flashlight font patch ---'
+$vfCandidates = @()
+try {
+    $sp = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    if ($sp) {
+        $sp = $sp.Replace('/', '\')
+        $vfCandidates += (Join-Path $sp 'steamapps\common\Source SDK Base 2013 Singleplayer\bin\vguimatsurface.dll')
+        $vfCandidates += (Join-Path $sp 'steamapps\common\Half-Life 2\bin\vguimatsurface.dll')
+        $vdf = Join-Path $sp 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) {
+                $lib = $m.Groups[1].Value.Replace('\\\\','\')
+                $vfCandidates += (Join-Path $lib 'steamapps\common\Source SDK Base 2013 Singleplayer\bin\vguimatsurface.dll')
+                $vfCandidates += (Join-Path $lib 'steamapps\common\Half-Life 2\bin\vguimatsurface.dll')
+            }
+        }
+    }
+} catch { }
+foreach ($d in 'C','D','E','F','G') {
+    $vfCandidates += "${d}:\SteamLibrary\steamapps\common\Source SDK Base 2013 Singleplayer\bin\vguimatsurface.dll"
+    $vfCandidates += "${d}:\SteamLibrary\steamapps\common\Half-Life 2\bin\vguimatsurface.dll"
+}
+$realVf = $vfCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $realVf) { Write-Host '  (real vguimatsurface.dll not found; skipping)' }
+else {
+    $fontDir = Join-Path $test 'font'
+    if (Test-Path -LiteralPath $fontDir) { Remove-Item -Recurse -Force $fontDir }
+    New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
+    $vfDll = Join-Path $fontDir 'vguimatsurface.dll'
+    Copy-Item -LiteralPath $realVf -Destination $vfDll -Force
+
+    # 1:1 byte-to-char mapping so string offsets equal file offsets.
+    $latin = [Text.Encoding]::GetEncoding(28591)
+    $stock = [IO.File]::ReadAllBytes($vfDll)
+    $text = $latin.GetString($stock)
+    $posA = $text.IndexOf("GetGlyphOutlineA`0")
+    $posW = $text.IndexOf("GetGlyphOutlineW`0")
+    if ($posA -lt 0 -and $posW -ge 0) {
+        # 机器上的副本可能已打过；先把导入名翻回 A 作为原版。
+        $stock[$posW + 15] = [byte][char]'A'
+        [IO.File]::WriteAllBytes($vfDll, $stock)
+        $stock = [IO.File]::ReadAllBytes($vfDll)
+        $text = $latin.GetString($stock)
+        $posA = $text.IndexOf("GetGlyphOutlineA`0")
+    }
+    Check ($posA -ge 0) 'no GetGlyphOutlineA import in reference DLL'
+    $stockFile = Join-Path $fontDir 'stock.dll'
+    [IO.File]::WriteAllBytes($stockFile, $stock)
+
+    Invoke-Private $patchFont @([string]$vfDll)
+    Check (Test-Path -LiteralPath ($vfDll + '.gg-orig')) 'font backup missing'
+    $b1 = [IO.File]::ReadAllBytes($vfDll)
+    Check ($b1.Length -eq $stock.Length) 'font patch changed DLL size'
+    $expect = [byte[]]$stock.Clone()
+    $expect[$posA + 15] = [byte][char]'W'
+    $expectFile = Join-Path $fontDir 'expected.dll'
+    [IO.File]::WriteAllBytes($expectFile, $expect)
+    Check ((Get-FileHash -LiteralPath $vfDll -Algorithm MD5).Hash -eq (Get-FileHash -LiteralPath $expectFile -Algorithm MD5).Hash) 'font patch changed unexpected bytes'
+    Invoke-Private $patchFont @([string]$vfDll)
+    $b2 = [IO.File]::ReadAllBytes($vfDll)
+    Check (([Security.Cryptography.MD5]::Create().ComputeHash($b1) -join ',') -eq ([Security.Cryptography.MD5]::Create().ComputeHash($b2) -join ',')) 'font second apply not idempotent'
+
+    # 只勾手电筒修复时，不应替换 server.dll，只改引擎 DLL。
+    $hl2FontDir = Join-Path $paths.HL2 'bin'
+    New-Item -ItemType Directory -Force -Path $hl2FontDir | Out-Null
+    $hl2Vf = Join-Path $hl2FontDir 'vguimatsurface.dll'
+    Copy-Item -LiteralPath $stockFile -Destination $hl2Vf -Force
+    $g = Get-Game 'HL2'
+    $g.PathBox.Text = $paths.HL2
+    $g.Gravity.Checked = $false
+    $g.SaveGuard.Checked = $false
+    $g.UseCycle.Checked = $false
+    $g.FontFix.Checked = $true
+    Invoke-Private $install @($g)
+    Check ((Get-FileHash -LiteralPath $hl2Vf -Algorithm MD5).Hash -eq (Get-FileHash -LiteralPath $expectFile -Algorithm MD5).Hash) 'install did not patch HL2 vguimatsurface.dll'
+    Check (Test-Path -LiteralPath ($hl2Vf + '.gg-orig')) 'HL2 font backup missing'
+    Check ((Get-FileHash -LiteralPath ($hl2Vf + '.gg-orig') -Algorithm MD5).Hash -eq (Get-FileHash -LiteralPath $stockFile -Algorithm MD5).Hash) 'HL2 font backup is not the stock DLL'
     Write-Host '  OK'
 }
 

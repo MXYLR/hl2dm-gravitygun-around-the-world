@@ -118,7 +118,8 @@ Windows 加载器会把 IAT 重绑到 Unicode 版；字体和地图都不需要�
 
 ## 从源码构建安装器
 
-`payload/` 需要放以下 11 个文件（发布页的 `payload.zip` 或自行编译）：
+`payload/` 需要放以下 11 个文件（自行编译；发布页的 exe 已内嵌全部内容，
+无需额外下载）：
 
 ```
 hl2.episodic.dll            HL2 2024 / episodic 构建的 server.dll
@@ -234,4 +235,4 @@ python patches/usecycle_patch.py --apply <源码根>
 
 ## 链接
 
-- 发布页（安装器 + payload）：见本仓库 Releases。
+- 发布页（单文件安装器，DLL 与素材已内嵌）：见本仓库 Releases。

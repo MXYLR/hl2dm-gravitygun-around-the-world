@@ -34,6 +34,7 @@ function Set-Game($kindName, $path, $saveGuard) {
     $g.SaveGuard.Checked = $saveGuard
     $g.UseCycle.Checked = $true
     $g.FontFix.Checked = $false
+    $g.Thermal.Checked = $false
     return $g
 }
 
@@ -261,5 +262,66 @@ else {
     Check ((Get-FileHash -LiteralPath ($hl2Vf + '.gg-orig') -Algorithm MD5).Hash -eq (Get-FileHash -LiteralPath $stockFile -Algorithm MD5).Hash) 'HL2 font backup is not the stock DLL'
     Write-Host '  OK'
 }
+
+Write-Host '--- thermal vision (HL2 only) ---'
+Check (-not (Get-Game 'RtB').Thermal.Enabled) 'thermal checkbox must be disabled for RtB'
+Check (-not (Get-Game 'Swelter').Thermal.Enabled) 'thermal checkbox must be disabled for Swelter'
+Check (-not (Get-Game 'TWHL').Thermal.Enabled) 'thermal checkbox must be disabled for TWHL'
+Check ((Get-Game 'HL2').Thermal.Enabled) 'thermal checkbox must be enabled for HL2'
+
+$thermalDirs = @('hl2_complete','episodic','hl2')
+foreach ($d in $thermalDirs) {
+    $bin = Join-Path (Join-Path $paths.HL2 $d) 'bin'
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    $cli = Join-Path $bin 'client.dll'
+    if (Test-Path -LiteralPath ($cli + '.gg-orig')) { Remove-Item -LiteralPath ($cli + '.gg-orig') -Force }
+    [IO.File]::WriteAllText($cli, "OLDCLIENT-$d")
+}
+$g = Get-Game 'HL2'
+$g.PathBox.Text = $paths.HL2
+$g.Gravity.Checked = $false
+$g.SaveGuard.Checked = $false
+$g.UseCycle.Checked = $false
+$g.FontFix.Checked = $false
+$g.Thermal.Checked = $true
+
+# 热成像的 client 必须与同构建 server 成对，所以只勾热成像也要换 server.dll。
+Invoke-Private $install @($g)
+
+$sizes = @{
+    lut  = (Get-Item -LiteralPath (Join-Path $payload 'thermal.thermalvision.raw')).Length
+    glow = (Get-Item -LiteralPath (Join-Path $payload 'thermal.glow_color.vmt')).Length
+    halo = (Get-Item -LiteralPath (Join-Path $payload 'thermal.halo_add_to_screen.vmt')).Length
+}
+foreach ($d in $thermalDirs) {
+    $hl2Build = ($d -eq 'hl2')
+    $srvRes = if ($hl2Build) { 'hl2.hl2.dll' } else { 'hl2.episodic.dll' }
+    $cliRes = if ($hl2Build) { 'hl2.hl2.client.dll' } else { 'hl2.episodic.client.dll' }
+    $bin = Join-Path (Join-Path $paths.HL2 $d) 'bin'
+    $srv = Join-Path $bin 'server.dll'
+    $cli = Join-Path $bin 'client.dll'
+    Check ((Get-Item -LiteralPath $srv).Length -eq (Get-Item -LiteralPath (Join-Path $payload $srvRes)).Length) "$d server size mismatch"
+    Check ((Get-Item -LiteralPath $cli).Length -eq (Get-Item -LiteralPath (Join-Path $payload $cliRes)).Length) "$d client size mismatch"
+    Check (Test-Path -LiteralPath ($cli + '.gg-orig')) "$d client backup missing"
+    Check ((Get-Content -LiteralPath ($cli + '.gg-orig') -Raw) -match '^OLDCLIENT') "$d client backup is not the stock DLL"
+    $custom = Join-Path (Join-Path $paths.HL2 $d) 'custom\hl2dm_physgun'
+    Check ((Get-Item -LiteralPath (Join-Path $custom 'scripts\colorcorrection\thermalvision.raw')).Length -eq $sizes.lut) "$d LUT missing"
+    Check ((Get-Item -LiteralPath (Join-Path $custom 'materials\dev\glow_color.vmt')).Length -eq $sizes.glow) "$d glow vmt missing"
+    Check ((Get-Item -LiteralPath (Join-Path $custom 'materials\dev\halo_add_to_screen.vmt')).Length -eq $sizes.halo) "$d halo vmt missing"
+}
+
+Invoke-Private $restore @($g)
+foreach ($d in $thermalDirs) {
+    $bin = Join-Path (Join-Path $paths.HL2 $d) 'bin'
+    $srv = Join-Path $bin 'server.dll'
+    $cli = Join-Path $bin 'client.dll'
+    Check ((Get-Content -LiteralPath $cli -Raw) -match '^OLDCLIENT') "$d client restore failed"
+    Check ((Get-Content -LiteralPath $srv -Raw) -match '^OLD') "$d server restore failed"
+    $custom = Join-Path (Join-Path $paths.HL2 $d) 'custom\hl2dm_physgun'
+    Check (-not (Test-Path -LiteralPath (Join-Path $custom 'scripts\colorcorrection\thermalvision.raw'))) "$d LUT not removed"
+    Check (-not (Test-Path -LiteralPath (Join-Path $custom 'materials\dev\glow_color.vmt'))) "$d glow vmt not removed"
+    Check (-not (Test-Path -LiteralPath (Join-Path $custom 'materials\dev\halo_add_to_screen.vmt'))) "$d halo vmt not removed"
+}
+Write-Host '  OK'
 
 Write-Host 'ALL TESTS PASSED'

@@ -1,7 +1,8 @@
 # HL2DM 重力枪移植（Around the World）
 
 把 **Half-Life 2: Deathmatch** 的重力枪行为移植到四款 Source 单机 / 模组游戏，并附带
-存档防崩溃补丁、`usecycle` 控制台命令与中文系统手电筒图标修复。仓库提供两部分内容：
+存档防崩溃补丁、`usecycle` 控制台命令、中文系统手电筒图标修复，以及 Half-Life 2 的
+可选客户端热成像夜视。仓库提供两部分内容：
 
 - **单文件安装器**：内嵌全部编译好的 DLL，按游戏、按插件勾选安装，可一键还原。
 - **源码级补丁脚本**：把同样的改动应用到各游戏的 Source 2013 源码树，供自行编译。
@@ -17,7 +18,7 @@
 
 安装器会自动扫描 Steam 库（含非默认盘符的 `libraryfolders.vdf`）并填入路径，也可以手动选择。
 
-## 四个插件
+## 五个插件
 
 ### 1. 重力枪 / 移植 DLL
 
@@ -35,7 +36,7 @@
 - `hl2_complete` 的 AI 节点图白名单（读档不再被强开 `ai_disable`）
 - HL2 2024 合并目录的吉普车 / 战役地图分支修正（`IsJalopy()`、`IsHL2CampaignMap()`）
 
-体积原因说明：以上代码在编译期全部进入 DLL，**勾选重力枪 / 存档防崩溃 / usecycle 任意一项都会替换 server.dll**。这三个都不勾选时，该游戏不做任何 server.dll 改动（仍可单独勾选手电筒图标修复）。
+体积原因说明：以上代码在编译期全部进入 DLL，**勾选重力枪 / 存档防崩溃 / usecycle / 热成像夜视中的任意一项都会替换 server.dll**。四项都不勾选时，该游戏不做任何 server.dll 改动，仍可单独勾选手电筒图标修复。
 
 ### 2. 存档防崩溃
 
@@ -78,29 +79,63 @@ Windows 加载器会把 IAT 重绑到 Unicode 版；字体和地图都不需要�
 `FileSystem_Stdio.dll` 的存档路径优化相同：共享引擎文件，保留是安全的）；Steam 验证
 完整性或更新会把它还原，重新运行安装器即可。
 
+### 5. 热成像夜视（仅 Half-Life 2，可选）
+
+纯客户端的夜视 / 热成像效果，替换手电筒：游戏里按控制台输入 `impulse 100` 开关
+（`cl_thermalvision 1` / `0` 等价）。全画面压成淡蓝色板，活物以白色剪影高亮——
+高亮**不透视**，深度测试保持开启，墙后的人不会显示。夜视下黑暗区域由客户端补光，
+不用改地图。
+
+勾选后安装器会：
+
+- 替换 `client.dll`（与 server.dll 使用同一次构建，**必须成对**，所以勾选本项也会
+  一并替换 server.dll）；
+- 把三份素材写进各游戏目录的 `custom\hl2dm_physgun\`：
+  - `scripts\colorcorrection\thermalvision.raw`（32³ 颜色校正查找表）
+  - `materials\dev\glow_color.vmt`（剪影平涂）
+  - `materials\dev\halo_add_to_screen.vmt`（叠加发光）
+
+可选调参（控制台，均不写入 config.cfg）：`cl_thermalvision_light`（世界补光开关）、
+`cl_thermalvision_light_radius`（默认 512）、`cl_thermalvision_light_brightness`
+（默认 64）、`cl_thermalvision_light_far`（看向远处时在视线命中点放第二盏同半径灯，
+默认 1）、`cl_thermalvision_cone`（检测半角，默认 120°）。还原时 `client.dll` 从备份
+恢复，上述三份素材会被删除。
+
+本项只对 Half-Life 2（2024 合并版）开放：RtB / Swelter / TWHL 的源码树没有这套
+客户端代码。
+
 ## 使用
 
 1. **完全退出游戏**（包括后台的 `hl2.exe`）。
 2. 下载 `GravityGunInstaller.exe`，右键「以管理员身份运行」（Steam 常在 `Program Files`）。
-3. 勾选要处理的游戏与插件，点「安装所选」。日志窗口会显示每一步。
+3. 勾选要处理的游戏与插件，点「安装所选」。日志窗口会显示每一步。热成像夜视只在
+   Half-Life 2 分区可勾，默认不装。
 4. 卸载：勾选同一游戏，点「还原所选」。DLL 从 `.gg-orig` 备份还原，autoexec 里本安装器
-   写入的段落被移除（你自己的行不受影响）。
+   写入的段落被移除，热成像素材一并删除（你自己的行与文件不受影响）。
 
 备份文件为 `<文件名>.gg-orig`，也识别旧版的 `.twhl-orig` / `.orig`。还原不会删除备份，
 也不会撤销共享的 `FileSystem_Stdio.dll` 补丁与 `vguimatsurface.dll` 手电筒修复（多个游戏共用一份）。
 
 ## 从源码构建安装器
 
-`payload/` 需要放以下 6 个编译产物（发布页的 `payload.zip` 或自行编译）：
+`payload/` 需要放以下 11 个文件（发布页的 `payload.zip` 或自行编译）：
 
 ```
-hl2.episodic.dll     HL2 2024 / episodic 构建的 server.dll
-hl2.hl2.dll          hl2 构建的 server.dll
-rtbr.server.dll      RtB: Redux
-swelter.server.dll   Swelter
-twhl.server.dll      TWHL Tower
-twhl.client.dll      TWHL Tower 客户端（必须与 server 成对）
+hl2.episodic.dll            HL2 2024 / episodic 构建的 server.dll
+hl2.hl2.dll                 hl2 构建的 server.dll
+hl2.episodic.client.dll     对应构建的 client.dll（与 server 成对）
+hl2.hl2.client.dll          对应构建的 client.dll（与 server 成对）
+rtbr.server.dll             RtB: Redux
+swelter.server.dll          Swelter
+twhl.server.dll             TWHL Tower
+twhl.client.dll             TWHL Tower 客户端（必须与 server 成对）
+thermal.thermalvision.raw   热成像颜色校正查找表
+thermal.glow_color.vmt      热成像剪影材质
+thermal.halo_add_to_screen.vmt  热成像叠加发光材质
 ```
+
+如果只重新编译了 HL2 的 DLL，注意 server / client **必须同一次构建**（Networking 类表
+不一致会进图即断线）。热成像素材来自主仓库 `mod/deploy/thermal/`。
 
 然后：
 
@@ -109,8 +144,8 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 powershell -ExecutionPolicy Bypass -File test.ps1
 ```
 
-`build.ps1` 用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译，把 DLL 以资源形式嵌入，
-产物是 `dist\GravityGunInstaller.exe`（约 48.6 MiB）。`test.ps1` 用反射在 `_test/`
+`build.ps1` 用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译，把 DLL 与素材以资源形式嵌入，
+产物是 `dist\GravityGunInstaller.exe`（约 59 MiB）。`test.ps1` 用反射在 `_test/`
 的假游戏目录里跑安装 / 还原 / 补丁幂等性测试。
 
 ## 自己编译 Swelter 的 server.dll

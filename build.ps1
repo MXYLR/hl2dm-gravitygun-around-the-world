@@ -1,7 +1,7 @@
 # Build the single-file installer: dist\GravityGunInstaller.exe
 #
-# Requires the .NET Framework 4.x csc.exe bundled with Windows and the six
-# DLLs under payload\. Usage:
+# Requires the .NET Framework 4.x csc.exe bundled with Windows and the payload
+# files under payload\. Usage:
 #     powershell -ExecutionPolicy Bypass -File build.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -18,10 +18,15 @@ foreach ($p in @($src, $manifest)) {
 $names = @(
     'hl2.episodic.dll',
     'hl2.hl2.dll',
+    'hl2.episodic.client.dll',
+    'hl2.hl2.client.dll',
     'rtbr.server.dll',
     'swelter.server.dll',
     'twhl.server.dll',
-    'twhl.client.dll'
+    'twhl.client.dll',
+    'thermal.thermalvision.raw',
+    'thermal.glow_color.vmt',
+    'thermal.halo_add_to_screen.vmt'
 )
 $resources = @()
 foreach ($n in $names) {

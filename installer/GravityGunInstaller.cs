@@ -13,6 +13,10 @@
 //   usecycle 绑定示例        autoexec 写入注释形式的示例绑定
 //   手电筒图标修复           vguimatsurface.dll 的 GetGlyphOutlineA -> W
 //                            （中日韩等 DBCS 代码页下 HUD 手电筒显示成 ↓ 的问题）
+//   热成像夜视（仅 HL2）     替换 client.dll，并把 LUT / 材质放进
+//                            custom\hl2dm_physgun；游戏内 impulse 100 开关。
+//                            client 必须与同次构建的 server 成对，因此勾选它
+//                            也会替换 server.dll。
 //
 // 备份后缀：<文件>.gg-orig；兼容旧的 .twhl-orig / .orig。
 
@@ -43,6 +47,7 @@ namespace GravityGunInstaller
         public CheckBox SaveGuard;
         public CheckBox UseCycle;
         public CheckBox FontFix;
+        public CheckBox Thermal;
 
         public string Path
         {
@@ -65,6 +70,11 @@ namespace GravityGunInstaller
     {
         private const string RES_HL2_EPISODIC = "hl2.episodic.dll";
         private const string RES_HL2_HL2 = "hl2.hl2.dll";
+        private const string RES_HL2_EPISODIC_CLIENT = "hl2.episodic.client.dll";
+        private const string RES_HL2_HL2_CLIENT = "hl2.hl2.client.dll";
+        private const string RES_THERMAL_LUT = "thermal.thermalvision.raw";
+        private const string RES_THERMAL_GLOW = "thermal.glow_color.vmt";
+        private const string RES_THERMAL_HALO = "thermal.halo_add_to_screen.vmt";
         private const string RES_RTBR = "rtbr.server.dll";
         private const string RES_SWELTER = "swelter.server.dll";
         private const string RES_TWHL_SERVER = "twhl.server.dll";
@@ -155,7 +165,7 @@ namespace GravityGunInstaller
             this.Controls.Add(title);
 
             Label info = new Label();
-            info.Text = "安装前请完全退出游戏。重力枪 / 存档 / usecycle 的代码已编入 DLL，勾选其中任意一项都会替换 server.dll。";
+            info.Text = "安装前请完全退出游戏。重力枪 / 存档 / usecycle 编在 server.dll 里，勾选任一项都会替换它；热成像夜视是可选插件，会同时替换 client.dll。";
             info.ForeColor = Color.FromArgb(80, 80, 80);
             info.SetBounds(18, 46, 828, 20);
             this.Controls.Add(info);
@@ -243,27 +253,34 @@ namespace GravityGunInstaller
 
             g.Gravity = new CheckBox();
             g.Gravity.Text = "重力枪 / 移植 DLL";
-            g.Gravity.SetBounds(28, 70, 200, 22);
+            g.Gravity.SetBounds(24, 70, 196, 22);
             g.Gravity.Checked = true;
             gb.Controls.Add(g.Gravity);
 
             g.SaveGuard = new CheckBox();
             g.SaveGuard.Text = "存档防崩溃";
-            g.SaveGuard.SetBounds(236, 70, 130, 22);
+            g.SaveGuard.SetBounds(224, 70, 104, 22);
             g.SaveGuard.Checked = true;
             gb.Controls.Add(g.SaveGuard);
 
             g.UseCycle = new CheckBox();
             g.UseCycle.Text = "usecycle 绑定示例";
-            g.UseCycle.SetBounds(374, 70, 180, 22);
+            g.UseCycle.SetBounds(332, 70, 132, 22);
             g.UseCycle.Checked = true;
             gb.Controls.Add(g.UseCycle);
 
             g.FontFix = new CheckBox();
             g.FontFix.Text = "手电筒图标修复（中文系统）";
-            g.FontFix.SetBounds(562, 70, 250, 22);
+            g.FontFix.SetBounds(468, 70, 190, 22);
             g.FontFix.Checked = true;
             gb.Controls.Add(g.FontFix);
+
+            g.Thermal = new CheckBox();
+            g.Thermal.Text = kind == GameKind.HL2 ? "热成像夜视（可选）" : "热成像夜视（仅 HL2）";
+            g.Thermal.SetBounds(662, 70, 150, 22);
+            g.Thermal.Checked = false;
+            g.Thermal.Enabled = kind == GameKind.HL2;
+            gb.Controls.Add(g.Thermal);
 
             g.Browse.Click += delegate { BrowseGame(g); };
             g.PathBox.TextChanged += delegate { UpdateStatus(g); };
@@ -276,6 +293,7 @@ namespace GravityGunInstaller
                 g.SaveGuard.Enabled = on;
                 g.UseCycle.Enabled = on;
                 g.FontFix.Enabled = on;
+                g.Thermal.Enabled = on && g.Kind == GameKind.HL2;
             };
 
             _games.Add(g);
@@ -537,6 +555,7 @@ namespace GravityGunInstaller
 
             DialogResult r = MessageBox.Show(
                 "将把所选游戏替换过的 DLL 还原为安装前的原版，并从 autoexec 移除本安装器写入的设置。\r\n"
+                + "热成像夜视写入 custom\\hl2dm_physgun 的素材文件会一并删除。\r\n"
                 + "（FileSystem_Stdio.dll 的存档路径优化与 vguimatsurface.dll 的手电筒图标修复不会撤掉，可安全保留。）\r\n\r\n继续？",
                 "确认还原", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
             if (r != DialogResult.OK) return;
@@ -630,7 +649,8 @@ namespace GravityGunInstaller
             bool sg = g.SaveGuard.Checked;
             bool uc = g.UseCycle.Checked;
             bool font = g.FontFix.Checked;
-            bool dllPlugins = g.Gravity.Checked || sg || uc;
+            bool thermal = g.Thermal.Checked;
+            bool dllPlugins = g.Gravity.Checked || sg || uc || thermal;
             bool any = dllPlugins || font;
             if (!any)
             {
@@ -642,11 +662,12 @@ namespace GravityGunInstaller
             if (sg) Log("插件：存档防崩溃");
             if (uc) Log("插件：usecycle 绑定示例");
             if (font) Log("插件：手电筒图标修复");
+            if (thermal) Log("插件：热成像夜视（client.dll + server.dll 成对替换）");
 
             switch (g.Kind)
             {
                 case GameKind.HL2:
-                    InstallHL2(g.Path, dllPlugins, sg, uc, font);
+                    InstallHL2(g.Path, dllPlugins, sg, uc, font, thermal);
                     break;
                 case GameKind.RtB:
                     InstallRtB(g.Path, dllPlugins, sg, uc, font);
@@ -660,7 +681,7 @@ namespace GravityGunInstaller
             }
         }
 
-        private void InstallHL2(string root, bool dllPlugins, bool sg, bool uc, bool font)
+        private void InstallHL2(string root, bool dllPlugins, bool sg, bool uc, bool font, bool thermal)
         {
             if (dllPlugins)
             {
@@ -670,8 +691,12 @@ namespace GravityGunInstaller
                 {
                     string bin = Path.Combine(Path.Combine(root, d), "bin");
                     if (!Directory.Exists(bin)) continue;
-                    string res = (d == "hl2" || d == "lostcoast") ? RES_HL2_HL2 : RES_HL2_EPISODIC;
-                    DeployDll(Path.Combine(bin, "server.dll"), res);
+                    bool hl2Build = (d == "hl2" || d == "lostcoast");
+                    DeployDll(Path.Combine(bin, "server.dll"), hl2Build ? RES_HL2_HL2 : RES_HL2_EPISODIC);
+                    if (thermal && DeployDll(Path.Combine(bin, "client.dll"), hl2Build ? RES_HL2_HL2_CLIENT : RES_HL2_EPISODIC_CLIENT))
+                    {
+                        DeployThermalAssets(Path.Combine(root, d));
+                    }
                     deployed++;
                 }
                 if (deployed == 0) throw new Exception("没有找到任何可安装的 bin 目录。");
@@ -684,6 +709,51 @@ namespace GravityGunInstaller
             }
 
             if (font) PatchFontForGame(GameKind.HL2, root, "Half-Life 2");
+        }
+
+        // The thermal client reads its look-up table and glow materials from the
+        // game's custom folder. Same layout deploy.sh uses, so a manual deploy and
+        // the installer never disagree about where the assets live.
+        private static readonly string[] ThermalAssets =
+        {
+            RES_THERMAL_LUT, RES_THERMAL_GLOW, RES_THERMAL_HALO
+        };
+
+        private static string ThermalAssetTarget(string gameDir, string resourceName)
+        {
+            string custom = Path.Combine(Path.Combine(gameDir, "custom"), "hl2dm_physgun");
+            switch (resourceName)
+            {
+                case RES_THERMAL_LUT:
+                    return Path.Combine(Path.Combine(Path.Combine(custom, "scripts"), "colorcorrection"), "thermalvision.raw");
+                case RES_THERMAL_GLOW:
+                    return Path.Combine(Path.Combine(Path.Combine(custom, "materials"), "dev"), "glow_color.vmt");
+                default:
+                    return Path.Combine(Path.Combine(Path.Combine(custom, "materials"), "dev"), "halo_add_to_screen.vmt");
+            }
+        }
+
+        private void DeployThermalAssets(string gameDir)
+        {
+            foreach (string res in ThermalAssets)
+            {
+                string target = ThermalAssetTarget(gameDir, res);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                byte[] data = LoadPayload(res);
+                File.WriteAllBytes(target, data);
+                Log("已写入热成像素材（" + data.Length + " 字节）-> " + target);
+            }
+        }
+
+        private void RemoveThermalAssets(string gameDir)
+        {
+            foreach (string res in ThermalAssets)
+            {
+                string target = ThermalAssetTarget(gameDir, res);
+                if (!File.Exists(target)) continue;
+                File.Delete(target);
+                Log("已删除热成像素材：" + target);
+            }
         }
 
         private void InstallRtB(string mod, bool dllPlugins, bool sg, bool uc, bool font)
@@ -730,7 +800,19 @@ namespace GravityGunInstaller
                     foreach (string d in new string[] { "hl2_complete", "episodic", "hl2", "lostcoast" })
                     {
                         string bin = Path.Combine(Path.Combine(g.Path, d), "bin");
-                        if (Directory.Exists(bin)) RestoreDll(Path.Combine(bin, "server.dll"));
+                        if (Directory.Exists(bin))
+                        {
+                            RestoreDll(Path.Combine(bin, "server.dll"));
+                            // A client.dll backup only exists if the installer
+                            // installed thermal vision; without one the DLL may
+                            // be a manual deploy and its assets stay.
+                            string client = Path.Combine(bin, "client.dll");
+                            if (FindBackup(client) != null)
+                            {
+                                RestoreDll(client);
+                                RemoveThermalAssets(Path.Combine(g.Path, d));
+                            }
+                        }
                         string cfg = Path.Combine(Path.Combine(g.Path, d), "cfg");
                         if (Directory.Exists(cfg)) UpdateAutoexec(cfg, false, false);
                     }
@@ -775,23 +857,24 @@ namespace GravityGunInstaller
         // ------------------------------------------------------------------
         // DLL 备份 / 部署 / 还原
         // ------------------------------------------------------------------
-        private void DeployDll(string target, string resourceName)
+        private bool DeployDll(string target, string resourceName)
         {
             string dir = Path.GetDirectoryName(target);
             if (dir == null || !Directory.Exists(dir))
             {
                 Log("跳过（目录不存在）：" + target);
-                return;
+                return false;
             }
             if (!File.Exists(target) && FindBackup(target) == null)
             {
                 Log("跳过（找不到原文件，也没有备份）：" + target);
-                return;
+                return false;
             }
             EnsureBackup(target);
             byte[] data = LoadPayload(resourceName);
             File.WriteAllBytes(target, data);
             Log("已部署 " + Path.GetFileName(target) + "（" + data.Length + " 字节）-> " + target);
+            return true;
         }
 
         private void RestoreDll(string target)

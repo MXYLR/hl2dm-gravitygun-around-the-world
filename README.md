@@ -35,6 +35,8 @@
 - HL2 地图固定机枪子弹（episodic 构建只认 `ammotype`，HL2 地图写 `bullet`）
 - `hl2_complete` 的 AI 节点图白名单（读档不再被强开 `ai_disable`）
 - HL2 2024 合并目录的吉普车 / 战役地图分支修正（`IsJalopy()`、`IsHL2CampaignMap()`）
+- 捡起新武器不再强制切换（新增 `player_autoswitch_on_pickup`：0 = 不切、1 = 总是切、
+  2 = 原版权重判据，默认 2 = 行为不变；来自 RtB: Redux / Mapbase）
 
 体积原因说明：以上代码在编译期全部进入 DLL，**勾选重力枪 / 存档防崩溃 / usecycle / 热成像夜视中的任意一项都会替换 server.dll**。四项都不勾选时，该游戏不做任何 server.dll 改动，仍可单独勾选手电筒图标修复。
 
@@ -84,7 +86,27 @@ Windows 加载器会把 IAT 重绑到 Unicode 版；字体和地图都不需要�
 纯客户端的夜视 / 热成像效果，替换手电筒：游戏里按控制台输入 `impulse 100` 开关
 （`cl_thermalvision 1` / `0` 等价）。全画面压成淡蓝色板，活物以白色剪影高亮——
 高亮**不透视**，深度测试保持开启，墙后的人不会显示。夜视下黑暗区域由客户端补光，
-不用改地图。
+不用改地图。补光是玩家眼位上的一盏世界灯加 8 盏只照模型的灯（默认半径 768、亮度 64）：
+世界灯负责地面和墙面，引擎动态光照贴图会按距离逐 luxel 衰减
+（`minlight·R²/d²·(1−d²/R²)`，上限 2），近亮远暗本来就自然渐变，用一盏就够了——
+开销只和半径平方成正比，叠多层同心灯只会成倍增加逐 luxel 的开销。模型则只取一个
+光照采样点，在灯半径内均匀照亮、越过边界会整块跳变，所以另用 8 盏只照模型的 elight
+（不碰 lightmap，几乎零开销）排成距离阶梯：由近到远分级减亮，走近时逐步亮起来。
+曾在视线前方叠过散光灯柱，效果不好——前方的点光源会紧贴那一深度上的墙面或门洞，在墙上
+留下跟着视角走的亮斑，所以已去掉。调大 `cl_thermalvision_light_radius` 可以照得更远，
+代价是世界灯的覆盖面积按平方增长（768 → 1024 约 +78%）。夜视开启期间还会把材质高光
+（`mat_specular_scalar`）临时压到 0：眼位补光在光滑表面上的镜面反射正好落在准星处，
+会形成跟着瞄准走的亮点；关闭夜视后恢复原值。
+
+灯光贴图里烘焙光照的几何体（`prop_static`、`func_brush`）两条路都够不到：它们不是客户端
+实体，模型灯挂不上去；表面也不在动态光照贴图列表里，世界灯照不进去，但在黑暗区域会呈现为
+纯黑体。为此另加一层**投影补光**（客户端 shadow manager 的 flashlight 通道，覆盖世界笔刷、
+笔刷模型、静态道具和 studio 模型）：不投阴影、用 1×1 纯白贴图当 cookie（没有光斑和锥体
+图案）、`m_Color.w = 2` 关掉 Lambert（各面均匀照亮、不出现方向性阴影）、按 1/距离衰减，
+所以效果是随距离渐隐的环境补光而不是手电筒光锥。远裁剪面跟随 `cl_thermalvision_light_radius`。
+补光最贵的一步是把视锥内所有叶节点重新标记为受光面，所以标记集默认按 20 Hz 重建
+（`cl_thermalvision_fill_interval`，0 = 每帧）；灯的位置、朝向和衰减每帧都在更新，
+补光强度仍连续跟随视角，只有"哪些几何体被标记"最多晚 50 ms 生效。
 
 勾选后安装器会：
 
@@ -95,11 +117,13 @@ Windows 加载器会把 IAT 重绑到 Unicode 版；字体和地图都不需要�
   - `materials\dev\glow_color.vmt`（剪影平涂）
   - `materials\dev\halo_add_to_screen.vmt`（叠加发光）
 
-可选调参（控制台，均不写入 config.cfg）：`cl_thermalvision_light`（世界补光开关）、
-`cl_thermalvision_light_radius`（默认 512）、`cl_thermalvision_light_brightness`
-（默认 64）、`cl_thermalvision_light_far`（看向远处时在视线命中点放第二盏同半径灯，
-默认 1）、`cl_thermalvision_cone`（检测半角，默认 120°）。还原时 `client.dll` 从备份
-恢复，上述三份素材会被删除。
+可选调参（控制台，均不写入 config.cfg）：`cl_thermalvision_light`（补光开关）、
+`cl_thermalvision_light_radius`（默认 768）、`cl_thermalvision_light_brightness`
+（默认 64）、`cl_thermalvision_cone`（检测半角，默认 120°）、`cl_thermalvision_fill`
+（烘焙光照几何体的投影补光，默认 1）、`cl_thermalvision_fill_brightness`（默认 0.35）、
+`cl_thermalvision_fill_fov`（默认 120°）、`cl_thermalvision_fill_interval`（受光面重建
+间隔秒数，默认 0.05，0 = 每帧）。还原时 `client.dll` 从备份恢复，上述三份素材
+会被删除。
 
 本项只对 Half-Life 2（2024 合并版）开放：RtB / Swelter / TWHL 的源码树没有这套
 客户端代码。
@@ -205,7 +229,7 @@ Swelter 的源码（[chaymaster/SourceSDK2013-Swelter](https://github.com/chayma
 
 | 脚本 | 作用 |
 | --- | --- |
-| `hl2dm_physgun_patch.py` | 28 项重力枪移植的主体（HL2 / Mapbase 通用） |
+| `hl2dm_physgun_patch.py` | 29 项重力枪移植的主体（HL2 / Mapbase 通用） |
 | `make_shared_physcannon.py` | 把 `CGrabController` 从 server 抽到 shared，供 client 预测复用 |
 | `usecycle_patch.py` | 添加 `usecycle` ConCommand |
 | `save_guard_patch.py` | 添加 `no_trigger_autosave`，门控三处自动存档入口（`--variant sp|mapbase`） |

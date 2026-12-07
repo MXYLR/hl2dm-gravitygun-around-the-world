@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 HL2DM 重力枪的特性移植到 HL2 单机版（SDK 2013 `singleplayer` 分支）。
 
-二十八项。前二十项是重力枪本身：零帧切枪、重置手雷引信、防重复 punt（同一物体 0.5 秒内不许被 punt 第二次）、
+二十九项。前二十项是重力枪本身：零帧切枪、重置手雷引信、防重复 punt（同一物体 0.5 秒内不许被 punt 第二次）、
 能量球质量旁路、参数钉住（把 physcannon 参数锁在
 HL2DM 的数值上，也就是编译期默认值本身）、持物与玩家不再碰撞（含 owner 复位标记
 m_bResetOwnerEntity）、取消持重物降速、
@@ -71,6 +71,10 @@ CBreakableProp::Break 用 `gpGlobals->maxClients > 1 && breakable_multiplayer` �
 `breakable_multiplayer 0` 可退回原来的服务器碎片。shared/props_shared.cpp 里两处同名条件
 刻意不动，理由见该项注释。
 
+第 29 项（捡起武器不再强制切换）同样不是重力枪，也不是 parity：移植 Raising the Bar:
+Redux 的 `player_autoswitch_on_pickup` 控制台变量（0 = 不自动切、1 = 总是切、2 = 原版
+权重判据，默认 2 = 当前行为不变），让单机也能关掉"捡到新武器就自动切过去"。
+
 基线：ValveSoftware/source-sdk-2013 @ singleplayer (77567eb)
       该分支导出的接口版本串与 2024 HL2 引擎完全一致，无需改动 eiface.h：
         ServerGameDLL009 / VEngineServer021 / ServerGameClients004
@@ -104,14 +108,17 @@ class PatchError(Exception):
 
 def read(path):
     """返回 (行尾, 行列表)。行列表里不含行尾字符。"""
-    with open(path, "r", encoding="utf-8", newline="") as f:
+    # surrogateescape: a few Valve-era files carry a raw Latin-1 0xA9 in the
+    # copyright header (DI2's weapon_rpg.cpp does). Anchors are pure ASCII, so
+    # keep those bytes intact instead of failing to decode.
+    with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
         text = f.read()
     eol = "\r\n" if "\r\n" in text else "\n"
     return eol, text.split(eol)
 
 
 def write(path, eol, lines):
-    with open(path, "w", encoding="utf-8", newline="") as f:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(eol.join(lines))
 
 
@@ -188,8 +195,20 @@ DEPLOY_CODE = '''\t// Both timers, primary included: HL2DM zeroes m_flNextPrimar
 DEPLOY_NEW_TAIL = DEPLOY_COMMENT + DEPLOY_CODE
 
 
+def deploy_anchor(lines, what):
+    # DI2 swaps gpGlobals->curtime for its CURTIME macro throughout; accept both.
+    for needle in ("\tm_flTimeNextObjectPurge = gpGlobals->curtime;",
+                   "\tm_flTimeNextObjectPurge = CURTIME;"):
+        hits = [i for i, l in enumerate(lines) if l == needle]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise PatchError(f"{what}: 锚点 {needle!r} 匹配到 {len(hits)} 处（应为 1）")
+    raise PatchError(f"{what}: 找不到 Deploy 的 m_flTimeNextObjectPurge 锚点")
+
+
 def patch_deploy(lines):
-    i = find_line(lines, "\tm_flTimeNextObjectPurge = gpGlobals->curtime;", "Deploy")
+    i = deploy_anchor(lines, "Deploy")
     if lines[i + 2] != DEPLOY_OLD_TAIL:
         raise PatchError(f"Deploy: {i+3} 行不是预期的 {DEPLOY_OLD_TAIL!r}，实际 {lines[i+2]!r}")
     if lines[i + 3] != "}":
@@ -244,16 +263,32 @@ FRAG_OLD_BLOCK = (["#ifdef HL2MP"] + FRAG_CODE + [
 ])
 
 
+# DI2's SetThrower line ends with a stray tab, so match on the stripped text.
+def frag_thrower_line(lines):
+    hits = [i for i, l in enumerate(lines) if l.strip() == "SetThrower( pPhysGunUser );"]
+    if len(hits) != 1:
+        raise PatchError(f"OnPhysGunPickup: 锚点 'SetThrower( pPhysGunUser );' 匹配到 {len(hits)} 处（应为 1）")
+    return hits[0]
+
+
+# DI2 dropped the HL2MP/IsX360 block entirely: OnPhysGunPickup marks the thrower,
+# punts, and defers to the base class. Insert the HL2DM fuse reset after SetThrower.
+FRAG_DI2_INSERT = [""] + FRAG_NEW_BLOCK + [""]
+
+
 def patch_frag(lines):
-    i = find_line(lines, "\tSetThrower( pPhysGunUser );", "OnPhysGunPickup")
-    if lines[i + 2] != "#ifdef HL2MP":
-        raise PatchError(f"OnPhysGunPickup: {i+3} 行不是 '#ifdef HL2MP'，实际 {lines[i+2]!r}")
-    j = i
-    while lines[j] != "#endif":
-        j += 1
-        if j > i + 30:
-            raise PatchError("OnPhysGunPickup: 找不到配对的 '#endif'")
-    lines[i + 2 : j + 1] = FRAG_NEW_BLOCK
+    i = frag_thrower_line(lines)
+    if lines[i + 2] == "#ifdef HL2MP":
+        j = i
+        while lines[j] != "#endif":
+            j += 1
+            if j > i + 30:
+                raise PatchError("OnPhysGunPickup: 找不到配对的 '#endif'")
+        lines[i + 2 : j + 1] = FRAG_NEW_BLOCK
+        return lines
+    if lines[i + 1].strip() != "SetPunted( true );":
+        raise PatchError(f"OnPhysGunPickup: {i+2} 行既不是 '#ifdef HL2MP' 也不是 'SetPunted( true );'，实际 {lines[i+1]!r}")
+    lines[i + 1 : i + 1] = FRAG_DI2_INSERT
     return lines
 
 
@@ -265,7 +300,11 @@ def unpatch_frag(lines):
     j = i + len(FRAG_CODE) - 1
     if lines[i:j + 1] != FRAG_CODE:
         raise PatchError(f"OnPhysGunPickup(撤销): {i+1}..{j+1} 行不是预期的插入代码，实际 {lines[i:j+1]!r}")
-    lines[k : j + 1] = FRAG_OLD_BLOCK
+    # DI2 never had the conditional block, so drop the blank lines we added too.
+    if any(l.startswith('#ifdef DARKINTERVAL') for l in lines) and k > 0 and lines[k - 1] == "" and lines[j + 1] == "":
+        del lines[k - 1 : j + 2]
+    else:
+        lines[k : j + 1] = FRAG_OLD_BLOCK
     return lines
 
 
@@ -301,7 +340,12 @@ def patch_ball(lines):
         "\t\t\treturn false;",
     ]
     if lines[i - 4 : i] != want:
-        raise PatchError(f"CanPickupObject: 上下文不符，{i-3}..{i} 行是 {lines[i-4:i]!r}")
+        # DI2 inserts a PHYSCANNON_NPC_PICKUP block right above the return; the
+        # insertion point itself is unchanged.
+        near = lines[max(0, i - 30):i]
+        if not ("#endif" in near and
+                any("if ( !IsMegaPhysCannon() )" in l for l in near)):
+            raise PatchError(f"CanPickupObject: 上下文不符，{i-3}..{i} 行是 {lines[i-4:i]!r}")
     lines[i:i] = BALL_INSERT
     return lines
 
@@ -390,6 +434,50 @@ PIN_EXTERN = ["// Physgun mod: holds the physcannon convars at HL2DM's values. D
               "extern void PhyscannonPinHL2DMTuning( void );",
               ""]
 
+# DI2 wraps its whole physcannon convar block in #ifndef DARKINTERVAL, so under the
+# mod's own build none of PIN_CODE's convars exist and the function is compiled out.
+# The values DI2 hardcodes are already HL2DM's, so its pin function only covers the
+# convars the physgun patch itself introduces (plus the two DI2 keeps outside the
+# guard). Inserted after the guarded block, in the same translation unit.
+DI2_CONVAR_GUARD = "#ifndef DARKINTERVAL // reducing amount of convars"
+PIN_DI2_ANCHOR = "extern ConVar hl2_normspeed;"
+
+PIN_DI2_CODE = [""] + '''\
+// Physgun mod: DI2 hardcodes the HL2DM force/trace values, so only the convars the
+// physgun patch adds are declared here (the guarded block above does not compile
+// under DARKINTERVAL). Pinned for parity with the HL2 build, where cfg files can
+// still move them.
+#ifdef DARKINTERVAL
+ConVar physcannon_cone( "physcannon_cone", "0.97" );
+ConVar physcannon_traction_cone( "physcannon_traction_cone", "0.8" );
+ConVar physcannon_ball_cone( "physcannon_ball_cone", "0.997" );
+ConVar physcannon_punt_cone( "physcannon_punt_cone", "0.997" );
+
+static bool PhysCannonHasTractionCone( CBaseEntity *pEntity )
+{
+\treturn FClassnameIs( pEntity, "npc_grenade_frag" ) || FClassnameIs( pEntity, "prop_combine_ball" );
+}
+
+void PhyscannonPinHL2DMTuning( void )
+{
+\tConVar *pPinned[] =
+\t{
+\t\t&physcannon_cone, &physcannon_ball_cone, &physcannon_punt_cone,
+\t\t&physcannon_traction_cone, &physcannon_maxmass, &player_throwforce
+\t};
+
+\tfor ( int i = 0; i < ARRAYSIZE( pPinned ); ++i )
+\t{
+\t\tif ( Q_stricmp( pPinned[i]->GetString(), pPinned[i]->GetDefault() ) != 0 )
+\t\t{
+\t\t\tMsg( "[physgun] %s %s -> %s\\n", pPinned[i]->GetName(), pPinned[i]->GetString(), pPinned[i]->GetDefault() );
+\t\t}
+
+\t\tpPinned[i]->Revert();
+\t}
+}
+#endif'''.split("\n")
+
 
 def insert_after(lines, anchor, block, what):
     i = find_line(lines, anchor, what)
@@ -405,11 +493,19 @@ def remove_after(lines, anchor, block, what):
     return lines
 
 
+def _di2_convars(lines):
+    return any(l.startswith(DI2_CONVAR_GUARD) for l in lines)
+
+
 def patch_pin(lines):
+    if _di2_convars(lines):
+        return insert_after(lines, PIN_DI2_ANCHOR, PIN_DI2_CODE, "参数钉住(函数)")
     return insert_after(lines, PIN_ANCHOR, PIN_CODE, "参数钉住(函数)")
 
 
 def unpatch_pin(lines):
+    if _di2_convars(lines):
+        return remove_after(lines, PIN_DI2_ANCHOR, PIN_DI2_CODE, "参数钉住(函数)撤销")
     return remove_after(lines, PIN_ANCHOR, PIN_CODE, "参数钉住(函数)撤销")
 
 
@@ -532,17 +628,26 @@ OWNER_CTOR_CODE = ['\tm_bResetOwnerEntity = false;']
 
 OWNER_DATADESC_ANCHOR = "\tDEFINE_FIELD( m_bPhyscannonState, FIELD_BOOLEAN ),"
 OWNER_DATADESC_CODE = ['\tDEFINE_FIELD( m_bResetOwnerEntity, FIELD_BOOLEAN ),']
+# DI2's datadesc has no spaces after the parentheses.
+OWNER_DATADESC_DI2_ANCHOR = "\tDEFINE_FIELD(m_bPhyscannonState, FIELD_BOOLEAN),"
+OWNER_DATADESC_DI2_CODE = ['\tDEFINE_FIELD(m_bResetOwnerEntity, FIELD_BOOLEAN),']
 
 
 def patch_owner_reset(lines):
     lines = insert_after(lines, OWNER_MEMBER_ANCHOR, OWNER_MEMBER_CODE, "持物owner复位标记(成员)")
     lines = insert_after(lines, OWNER_CTOR_ANCHOR, OWNER_CTOR_CODE, "持物owner复位标记(构造)")
-    lines = insert_after(lines, OWNER_DATADESC_ANCHOR, OWNER_DATADESC_CODE, "持物owner复位标记(datadesc)")
+    try:
+        lines = insert_after(lines, OWNER_DATADESC_ANCHOR, OWNER_DATADESC_CODE, "持物owner复位标记(datadesc)")
+    except PatchError:
+        lines = insert_after(lines, OWNER_DATADESC_DI2_ANCHOR, OWNER_DATADESC_DI2_CODE, "持物owner复位标记(datadesc)")
     return lines
 
 
 def unpatch_owner_reset(lines):
-    lines = remove_after(lines, OWNER_DATADESC_ANCHOR, OWNER_DATADESC_CODE, "持物owner复位标记(datadesc)撤销")
+    if OWNER_DATADESC_CODE[0] in lines:
+        lines = remove_after(lines, OWNER_DATADESC_ANCHOR, OWNER_DATADESC_CODE, "持物owner复位标记(datadesc)撤销")
+    else:
+        lines = remove_after(lines, OWNER_DATADESC_DI2_ANCHOR, OWNER_DATADESC_DI2_CODE, "持物owner复位标记(datadesc)撤销")
     lines = remove_after(lines, OWNER_CTOR_ANCHOR, OWNER_CTOR_CODE, "持物owner复位标记(构造)撤销")
     lines = remove_after(lines, OWNER_MEMBER_ANCHOR, OWNER_MEMBER_CODE, "持物owner复位标记(成员)撤销")
     return lines
@@ -551,7 +656,7 @@ def unpatch_owner_reset(lines):
 def done_owner_reset(lines):
     return (OWNER_MEMBER_CODE[0] in lines and
             OWNER_CTOR_CODE[0] in lines and
-            OWNER_DATADESC_CODE[0] in lines)
+            (OWNER_DATADESC_CODE[0] in lines or OWNER_DATADESC_DI2_CODE[0] in lines))
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +684,21 @@ NO_SLOW_OLD = ['\t\tpOwner->EnableSprint( false );',
                '\t\t//Msg( "Load perc: %f -- Movement speed: %f/%f\\n", loadWeight, maxSpeed, hl2_normspeed.GetFloat() );',
                NO_SLOW_ANCHOR]
 
+# DI2 replaces EnableSprint( false ) with a DARKINTERVAL mass check that decides
+# whether the player may still sprint; the load-speed interpolation is the same.
+NO_SLOW_DI2_OLD = ['#ifdef DARKINTERVAL',
+                   '\t\tbool objectSmall = false;',
+                   '',
+                   '\t\tif (pObject->VPhysicsGetObject()->GetMass() <= weapon_physcannon_suppress_sprint_at_mass.GetFloat())',
+                   '\t\t{',
+                   '\t\t\tobjectSmall = true;',
+                   '\t\t}',
+                   '',
+                   '\t\tpOwner->EnableSprint(objectSmall);',
+                   '#else',
+                   '\t\tpOwner->EnableSprint(false);',
+                   '#endif'] + NO_SLOW_OLD[2:]
+
 NO_SLOW_NEW = '''\t\t// HL2DM: carrying a prop does not slow the owner down -- HL2DM's AttachObject has
 \t\t// this whole block commented out (shared/hl2mp/weapon_physcannon.cpp:1679-1688).
 \t\t// The yo-yo needs it: you have to keep pace with the object you just punted.
@@ -587,11 +707,12 @@ NO_SLOW_NEW = '''\t\t// HL2DM: carrying a prop does not slow the owner down -- H
 
 def patch_no_slow(lines):
     i = find_line(lines, NO_SLOW_ANCHOR, "取消负重降速")
-    k = i - len(NO_SLOW_OLD) + 1
-    if lines[k:i + 1] != NO_SLOW_OLD:
-        raise PatchError(f"取消负重降速: 上下文不符，{k+1}..{i+1} 行是 {lines[k:i+1]!r}")
-    lines[k:i + 1] = NO_SLOW_NEW
-    return lines
+    for old in (NO_SLOW_OLD, NO_SLOW_DI2_OLD):
+        k = i - len(old) + 1
+        if lines[k:i + 1] == old:
+            lines[k:i + 1] = NO_SLOW_NEW
+            return lines
+    raise PatchError(f"取消负重降速: 上下文不符，{i-len(NO_SLOW_OLD)+2}..{i+1} 行是 {lines[i-len(NO_SLOW_OLD)+1:i+1]!r}")
 
 
 def unpatch_no_slow(lines):
@@ -599,7 +720,10 @@ def unpatch_no_slow(lines):
     j = i + len(NO_SLOW_NEW) - 1
     if lines[i:j + 1] != NO_SLOW_NEW:
         raise PatchError(f"取消负重降速(撤销): {i+1}..{j+1} 行不是预期的注释块，实际 {lines[i:j+1]!r}")
-    lines[i:j + 1] = NO_SLOW_OLD
+    # Restore whichever form this tree originally had. The two differ only in the
+    # EnableSprint block DI2 guards with DARKINTERVAL, so that #ifdef identifies it.
+    orig = NO_SLOW_DI2_OLD if any(l.startswith('#ifdef DARKINTERVAL') for l in lines) else NO_SLOW_OLD
+    lines[i:j + 1] = orig
     return lines
 
 
@@ -1057,6 +1181,13 @@ MEGA_CULL_NEW = [
     '\t\t}',
 ]
 
+# DI2 hardcodes the cone values and its punt branch sits under #ifdef DARKINTERVAL.
+TRACTION_FIND_DI2_OLD = '\t\t\tpConeEntity = FindObjectInCone( start, forward, 0.97f );'
+TRACTION_FIND_DI2_NEW = '\t\t\tpConeEntity = FindObjectInCone( start, forward, physcannon_cone.GetFloat(), true );'
+
+TRACTION_PUNT_DI2_OLD = '#ifdef DARKINTERVAL\n\t\t\t\tCBaseEntity *pObject = FindObjectInCone( start, forward, 0.997f );'
+TRACTION_PUNT_DI2_NEW = '#ifdef DARKINTERVAL\n\t\t\t\tCBaseEntity *pObject = FindObjectInCone( start, forward, physcannon_punt_cone.GetFloat(), false );'
+
 CONE_EDITS = [
     ([TRACTION_DECL_OLD], [TRACTION_DECL_NEW], "牵引锥(宿主类声明)"),
     ([TRACTION_FIND_OLD], [TRACTION_FIND_NEW], "牵引锥(抓取调用)"),
@@ -1066,11 +1197,35 @@ CONE_EDITS = [
     (MEGA_CULL_OLD, MEGA_CULL_NEW, "牵引锥(超级重力枪)"),
 ]
 
+CONE_ALT = {
+    "牵引锥(抓取调用)": (TRACTION_FIND_DI2_OLD, TRACTION_FIND_DI2_NEW),
+    "牵引锥(punt 调用)": (TRACTION_PUNT_DI2_OLD, TRACTION_PUNT_DI2_NEW),
+}
+
+
+def _block_lines(block):
+    """CONE_ALT entries are multi-line strings; CONE_EDITS entries are lists."""
+    return block.split("\n") if isinstance(block, str) else block
+
+
+def _block_present(lines, block):
+    return has_block(lines, _block_lines(block))
+
+
+def _alt_blocks(alt):
+    return _block_lines(alt[0]), _block_lines(alt[1])
+
 
 def patch_cone(lines):
     i = find_block(lines, [CONE_ANCHOR], "手雷/能量球牵引锥")
     lines[i:i + 1] = CONE_NEW
     for old, new, what in CONE_EDITS:
+        alt = CONE_ALT.get(what)
+        if alt is not None and not _block_present(lines, old):
+            blk_old, blk_new = _alt_blocks(alt)
+            j = find_block(lines, blk_old, what + "(DI2)")
+            lines[j:j + len(blk_old)] = blk_new
+            continue
         j = find_block(lines, old, what)
         lines[j:j + len(old)] = new
     return lines
@@ -1078,6 +1233,13 @@ def patch_cone(lines):
 
 def unpatch_cone(lines):
     for old, new, what in reversed(CONE_EDITS):
+        alt = CONE_ALT.get(what)
+        if alt is not None:
+            blk_old, blk_new = _alt_blocks(alt)
+            if has_block(lines, blk_new):
+                j = find_block(lines, blk_new, what + "撤销(DI2)")
+                lines[j:j + len(blk_new)] = blk_old
+                continue
         j = find_block(lines, new, what + "撤销")
         lines[j:j + len(new)] = old
     i = find_block(lines, CONE_NEW, "手雷/能量球牵引锥撤销")
@@ -1086,7 +1248,11 @@ def unpatch_cone(lines):
 
 
 def done_cone(lines):
-    return has_block(lines, CONE_NEW) and all(has_block(lines, new) for _, new, _ in CONE_EDITS)
+    return (has_block(lines, CONE_NEW) and
+            all(has_block(lines, new) or
+                (CONE_ALT.get(what) is not None and
+                 has_block(lines, _alt_blocks(CONE_ALT[what])[1]))
+                for _, new, what in CONE_EDITS))
 
 
 # ---------------------------------------------------------------------------
@@ -1130,6 +1296,13 @@ RPG_HOLSTER_GUARD = [
     "\t\treturn false;",
 ]
 
+# DI2 ships the same guard with tightened spacing.
+RPG_HOLSTER_DI2_GUARD = [
+    "\t//Can't have an active missile out",
+    "\tif (m_hMissile != NULL)",
+    "\t\treturn false;",
+]
+
 RPG_HOLSTER_NEW = [
     "\t// Physgun mod: vanilla HL2 refused to holster while a missile was in the",
     "\t// air, and that guard was the only thing blocking a weapon switch after",
@@ -1142,14 +1315,20 @@ RPG_HOLSTER_NEW = [
 
 
 def patch_rpg_holster(lines):
-    i = find_block(lines, RPG_HOLSTER_GUARD, "RPG 发射后可切枪")
+    try:
+        i = find_block(lines, RPG_HOLSTER_GUARD, "RPG 发射后可切枪")
+    except PatchError:
+        i = find_block(lines, RPG_HOLSTER_DI2_GUARD, "RPG 发射后可切枪")
     lines[i:i + len(RPG_HOLSTER_GUARD)] = RPG_HOLSTER_NEW
     return lines
 
 
 def unpatch_rpg_holster(lines):
     i = find_block(lines, RPG_HOLSTER_NEW, "RPG 发射后可切枪撤销")
-    lines[i:i + len(RPG_HOLSTER_NEW)] = RPG_HOLSTER_GUARD
+    # The two trees differ only in spacing, which the NEW block erased; the
+    # function signature still carries DI2's tighter style.
+    di2 = any(l.startswith("bool CWeaponRPG::Holster(") for l in lines)
+    lines[i:i + len(RPG_HOLSTER_NEW)] = RPG_HOLSTER_DI2_GUARD if di2 else RPG_HOLSTER_GUARD
     return lines
 
 
@@ -1162,12 +1341,14 @@ def done_rpg_holster(lines):
 # 后者才报错。没有这个判定，--check 就退化成「跑一遍应用逻辑」，在已打过补丁的
 # 树上必然报锚点不符，而 --revert 在已经是原版的树上也会中途抛错。
 def done_deploy(lines):
-    i = find_line(lines, "\tm_flTimeNextObjectPurge = gpGlobals->curtime;", "Deploy")
+    i = deploy_anchor(lines, "Deploy")
     return lines[i + 2: i + 2 + len(DEPLOY_NEW_TAIL)] == DEPLOY_NEW_TAIL
 
 
 def done_frag(lines):
-    i = find_line(lines, "\tSetThrower( pPhysGunUser );", "OnPhysGunPickup")
+    i = frag_thrower_line(lines)
+    if lines[i + 1: i + 1 + len(FRAG_DI2_INSERT)] == FRAG_DI2_INSERT:
+        return True
     return lines[i + 2: i + 2 + len(FRAG_NEW_BLOCK)] == FRAG_NEW_BLOCK
 
 
@@ -1177,6 +1358,9 @@ def done_ball(lines):
 
 
 def done_pin(lines):
+    if _di2_convars(lines):
+        i = find_line(lines, PIN_DI2_ANCHOR, "参数钉住(函数)")
+        return lines[i + 1: i + 1 + len(PIN_DI2_CODE)] == PIN_DI2_CODE
     i = find_line(lines, PIN_ANCHOR, "参数钉住(函数)")
     return lines[i + 1: i + 1 + len(PIN_CODE)] == PIN_CODE
 
@@ -1226,6 +1410,9 @@ def done_no_slow(lines):
 # ---------------------------------------------------------------------------
 AR2_DURATION_ANCHOR = 'ConVar sk_weapon_ar2_alt_fire_duration( "sk_weapon_ar2_alt_fire_duration", "2" );'
 
+# DI2 ships the same ConVar with tightened spacing.
+AR2_DURATION_DI2_ANCHOR = 'ConVar sk_weapon_ar2_alt_fire_duration("sk_weapon_ar2_alt_fire_duration", "2");'
+
 AR2_DURATION_NEW = [
     '// Physgun mod: 2 -> 4, matching HL2DM (shared/hl2mp/weapon_ar2.cpp ships "4").',
     '// The combine ball fired by the AR2 secondary lives twice as long, so its',
@@ -1237,14 +1424,18 @@ AR2_DURATION_NEW = [
 
 
 def patch_ar2_duration(lines):
-    i = find_block(lines, [AR2_DURATION_ANCHOR], "能量球寿命对齐")
+    try:
+        i = find_block(lines, [AR2_DURATION_ANCHOR], "能量球寿命对齐")
+    except PatchError:
+        i = find_block(lines, [AR2_DURATION_DI2_ANCHOR], "能量球寿命对齐")
     lines[i:i + 1] = AR2_DURATION_NEW
     return lines
 
 
 def unpatch_ar2_duration(lines):
     i = find_block(lines, AR2_DURATION_NEW, "能量球寿命对齐撤销")
-    lines[i:i + len(AR2_DURATION_NEW)] = [AR2_DURATION_ANCHOR]
+    di2 = any(l.startswith("float flDuration = RemapValClamped(flAmmoRatio") for l in lines)
+    lines[i:i + len(AR2_DURATION_NEW)] = [AR2_DURATION_DI2_ANCHOR if di2 else AR2_DURATION_ANCHOR]
     return lines
 
 
@@ -1508,6 +1699,17 @@ REPUNT_NONVPHYS_NEW = [
     '\tfloat flDamage = 1.0f;',
 ]
 
+REPUNT_NONVPHYS_DI2_OLD = REPUNT_NONVPHYS_OLD[:2] + ['\tfloat flDamage = 5.0f;']
+REPUNT_NONVPHYS_DI2_NEW = REPUNT_NONVPHYS_NEW[:2] + [
+    "\t// HL2DM: the same object can't be punted twice inside the 0.5s window.",
+    "\t// HL2 lacks this, so the E bind's weapon yoyo re-arms PrimaryAttack and the",
+    '\t// next frame punts the object that was just thrown. See PuntVPhysics below.',
+    '\tif ( m_hLastPuntedObject == pEntity && gpGlobals->curtime < m_flRepuntObjectTime )',
+    '\t\treturn;',
+    '',
+    '\tfloat flDamage = 5.0f;',
+]
+
 REPUNT_NONVPHYS_BOOK_OLD = [
     '\tinfo.SetDamagePosition( tr.endpos );',
     '',
@@ -1614,7 +1816,10 @@ REPUNT_EDITS = [
 ]
 
 # what 名 -> (Mapbase 写法的 old, new)。Mapbase 多了一段 clutch_barrel 倍率。
-REPUNT_ALT = {"防重复punt(LaunchObject)": (REPUNT_LAUNCH_MAPBASE_OLD, REPUNT_LAUNCH_MAPBASE_NEW)}
+# what 名 -> (备选 old, 备选 new)。Mapbase 多了一段 clutch_barrel 倍率；DI2 的
+# PuntNonVPhysics 起始伤害是 5.0f 而不是 1.0f。
+REPUNT_ALT = {"防重复punt(LaunchObject)": (REPUNT_LAUNCH_MAPBASE_OLD, REPUNT_LAUNCH_MAPBASE_NEW),
+              "防重复punt(PuntNonVPhysics)": (REPUNT_NONVPHYS_DI2_OLD, REPUNT_NONVPHYS_DI2_NEW)}
 
 
 def patch_repunt(lines):
@@ -2455,17 +2660,141 @@ BREAK_GATE_EDITS = [
     (BREAK_GATE_OLD, BREAK_GATE_NEW, "碎片客户端化"),
 ]
 
+# DI2 dropped breakable_multiplayer from this gate, so there is no cvar to switch
+# back with; the block just becomes unconditional.
+BREAK_GATE_DI2_OLD = [
+    '\t// in multiplayer spawn break models as clientside temp ents',
+    '\tif ( gpGlobals->maxClients > 1 )',
+]
+
+BREAK_GATE_DI2_NEW = [
+    '\t// spawn break models as clientside temp ents -- in singleplayer too, so that no',
+    '\t// server-side debris exists for the physcannon to grab instead of the grenade',
+    '\t// behind it (HL2DM has always done this). DI2 dropped breakable_multiplayer',
+    '\t// from this gate, so there is no cvar switch back to server-side chunks.',
+    '\t// The original if/else still follows, so keep an always-true if to hold it.',
+    '\tif ( true )',
+]
+
+BREAK_GATE_DI2_EDITS = [
+    (BREAK_GATE_DI2_OLD, BREAK_GATE_DI2_NEW, "碎片客户端化"),
+]
+
 
 def patch_break_clientside(lines):
-    return apply_edits(lines, BREAK_GATE_EDITS)
+    try:
+        return apply_edits(lines, BREAK_GATE_EDITS)
+    except PatchError:
+        return apply_edits(lines, BREAK_GATE_DI2_EDITS)
 
 
 def unpatch_break_clientside(lines):
-    return revert_edits(lines, BREAK_GATE_EDITS)
+    # The patch erased the only textual difference at the gate; the ConVar
+    # declaration still carries DI2's tighter spacing.
+    di2 = any(l.startswith('ConVar breakable_multiplayer("breakable_multiplayer"') for l in lines)
+    return revert_edits(lines, BREAK_GATE_DI2_EDITS if di2 else BREAK_GATE_EDITS)
 
 
 def done_break_clientside(lines):
-    return edits_done(lines, BREAK_GATE_EDITS)
+    return edits_done(lines, BREAK_GATE_EDITS) or edits_done(lines, BREAK_GATE_DI2_EDITS)
+
+
+# --- 29. 捡起武器不再强制切换（player_autoswitch_on_pickup） ---
+#
+# 移植自 Raising the Bar: Redux 的 Mapbase 版（rtba/src-repo/src/game/server/player.cpp:8251）。
+# 2024 HL2 的 stock 行为分两处：CBasePlayer::BumpWeapon 的 HL2_DLL 分支在捡起新武器后
+# 无条件 Weapon_Switch；CBasePlayer::Weapon_Equip 又按 FShouldSwitchWeapon 再判一次。
+# 用户点名要 RtB / Dark Interval 那条控制台指令的效果——能关掉"捡到新武器就自动切过去
+# （0 = 不切，1 = 总是切，2 = 原版权重判据）。默认 2：与当前构建行为完全一致，
+# 只在你显式设 0 时才改变。
+#
+# 填弹不跟着开关走：原代码里装弹夹和切换共用 !PlayerHasMegaPhysCannon() 那个块，
+# 拆开后弹夹仍然在捡起时装满 —— 否则 0 档下新捡的武器会以空弹夹入包（HL2 原版只有
+# 捡起时这一次填满，Spawn 时的 GiveDefaultAmmo 不管地图上摆的武器）。
+PLAYER_SRC = "game/server/player.cpp"
+
+AUTOSWITCH_CVAR_EDITS = [
+    (
+        [
+            'static ConVar physicsshadowupdate_render( "physicsshadowupdate_render", "0" );',
+        ],
+        [
+            'static ConVar physicsshadowupdate_render( "physicsshadowupdate_render", "0" );',
+            '',
+            '// Ported from Mapbase / Raising the Bar: Redux. Controls autoswitching on weapon',
+            '// pickup: 0 = no autoswitch, 1 = always, 2 = stock weighting (default).',
+            'ConVar player_autoswitch_on_pickup( "player_autoswitch_on_pickup", "2", FCVAR_NONE, "Determines how the player should autoswitch when picking up a new weapon. 0 = no autoswitch, 1 = always, 2 = stock weighting (default)" );',
+        ],
+        "autoswitch cvar",
+    ),
+]
+
+AUTOSWITCH_EQUIP_EDITS = [
+    (
+        [
+            '\tbool bShouldSwitch = g_pGameRules->FShouldSwitchWeapon( this, pWeapon );',
+        ],
+        [
+            '\tbool bShouldSwitch = false;',
+            '\tswitch ( player_autoswitch_on_pickup.GetInt() )',
+            '\t{',
+            '\t\tcase 2:',
+            '\t\t\tbShouldSwitch = g_pGameRules->FShouldSwitchWeapon( this, pWeapon );',
+            '\t\t\tbreak;',
+            '\t\tcase 1:',
+            '\t\t\tbShouldSwitch = true;',
+            '\t\t\tbreak;',
+            '\t}',
+        ],
+        "autoswitch weapon_equip",
+    ),
+]
+
+AUTOSWITCH_BUMP_EDITS = [
+    (
+        [
+            '\t\t\t// Always switch to a newly-picked up weapon',
+            '\t\t\tif ( !PlayerHasMegaPhysCannon() )',
+            '\t\t\t{',
+            "\t\t\t\t// If it uses clips, load it full. (this is the first time you've picked up this type of weapon)",
+            '\t\t\t\tif ( pWeapon->UsesClipsForAmmo1() )',
+            '\t\t\t\t{',
+            '\t\t\t\t\tpWeapon->m_iClip1 = pWeapon->GetMaxClip1();',
+            '\t\t\t\t}',
+            '',
+            '\t\t\t\tWeapon_Switch( pWeapon );',
+            '\t\t\t}',
+        ],
+        [
+            "\t\t\t// If it uses clips, load it full. (this is the first time you've picked up this type of weapon)",
+            '\t\t\tif ( pWeapon->UsesClipsForAmmo1() && !PlayerHasMegaPhysCannon() )',
+            '\t\t\t{',
+            '\t\t\t\tpWeapon->m_iClip1 = pWeapon->GetMaxClip1();',
+            '\t\t\t}',
+            '',
+            '\t\t\t// Always switch to a newly-picked up weapon',
+            '\t\t\tif ( player_autoswitch_on_pickup.GetInt() != 0 && !PlayerHasMegaPhysCannon() )',
+            '\t\t\t{',
+            '\t\t\t\tWeapon_Switch( pWeapon );',
+            '\t\t\t}',
+        ],
+        "autoswitch bump",
+    ),
+]
+
+PLAYER_AUTOSWITCH_EDITS = AUTOSWITCH_CVAR_EDITS + AUTOSWITCH_EQUIP_EDITS + AUTOSWITCH_BUMP_EDITS
+
+
+def patch_player_autoswitch(lines):
+    return apply_edits(lines, PLAYER_AUTOSWITCH_EDITS)
+
+
+def unpatch_player_autoswitch(lines):
+    return revert_edits(lines, PLAYER_AUTOSWITCH_EDITS)
+
+
+def done_player_autoswitch(lines):
+    return edits_done(lines, PLAYER_AUTOSWITCH_EDITS)
 
 
 PATCHES = [
@@ -2497,6 +2826,7 @@ PATCHES = [
     ("战役地图豁免(挥击打断)", HL2_PLAYER, patch_hl2_player, unpatch_hl2_player, done_hl2_player),
     ("成就管理器去重", ACHIEVEMENTS_EPX, patch_achievements_epx, unpatch_achievements_epx, done_achievements_epx),
     ("木箱碎片客户端化", PROPS, patch_break_clientside, unpatch_break_clientside, done_break_clientside),
+    ("捡起武器不再强制切换", PLAYER_SRC, patch_player_autoswitch, unpatch_player_autoswitch, done_player_autoswitch),
 ]
 
 
